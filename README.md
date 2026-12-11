@@ -1,20 +1,20 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# NUST Concordia
 
-# Run and deploy your AI Studio app
+A student-built demo for ordering food ahead at the NUST Concordia cafes (C1, C2, C3). Pick a cafe, add dishes, pay by EasyPaisa or JazzCash, and collect with a token. Built by [Muhammad Abdullah](https://m-abdullah.me/projects/nust-concordia). Not run by NUST. Payment numbers in the app are samples; no real money moves.
 
-This contains everything you need to run your app locally.
+Stack: Vite, React 19, TypeScript, Tailwind CSS v4, Firebase (Auth and Firestore).
 
-View your app in AI Studio: https://ai.studio/apps/4dc9ed03-d3e9-4165-89e3-0d8f20cd93ca
+## Run it
 
-## Run Locally
+```
+npm install
+npm run dev      # http://localhost:3000
+npm run build
+npm run lint     # type check
+```
 
-**Prerequisites:**  Node.js
+## Security notes
 
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+- Staff access comes only from the `role` field of the user's `users/{uid}` document, which only someone with Firebase console access can set. The app never grants it.
+- `firestore.rules` holds the Firestore security rules. Publish them from the Firebase console.
+- The "staff screen (demo)" is local sample data and never writes to Firestore.
