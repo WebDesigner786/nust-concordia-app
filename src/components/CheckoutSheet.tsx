@@ -63,6 +63,10 @@ export const CheckoutSheet: React.FC<Props> = ({
       return;
     }
     if (!currentUser) { onSignIn(); return; }
+    if (!currentUser.regId || currentUser.regId === 'N/A') {
+      setError('Your profile has no CMS ID yet. Sign out and sign in again, or sign up with your CMS ID, before ordering.');
+      return;
+    }
 
     setSubmitting(true);
     const trxRef = doc(db, 'transactions', clean);
