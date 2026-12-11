@@ -217,44 +217,33 @@ export const DEFAULT_MENU_ITEMS: MenuItem[] = [
   }
 ];
 
+/**
+ * DEMO VALUES ONLY. These are not real wallet accounts and no real cafe is
+ * connected. Never replace them with real numbers without the owner's consent.
+ */
+const DEMO_NUMBER = '0300-0000000';
+const DEMO_TITLE = 'Sample account (demo only)';
+
 export const CONCORDIA_ACCOUNTS = {
   C1: {
     name: 'Concordia 1 (C1 Central)',
     short: 'C1 Central',
     location: 'Opposite SEECS / SNS Academic Block',
-    easypaisa: {
-      accountNumber: '0345-5123491',
-      accountTitle: 'NUST C1 Central Dining',
-    },
-    jazzcash: {
-      accountNumber: '0300-8812391',
-      accountTitle: 'NUST C1 Central Dining',
-    }
+    easypaisa: { accountNumber: DEMO_NUMBER, accountTitle: DEMO_TITLE },
+    jazzcash: { accountNumber: DEMO_NUMBER, accountTitle: DEMO_TITLE },
   },
   C2: {
     name: 'Concordia 2 (C2 Food Court)',
     short: 'C2 Food Court',
     location: 'Near NBS & S3H Management Quad',
-    easypaisa: {
-      accountNumber: '0346-5234912',
-      accountTitle: 'NUST C2 Food Hub',
-    },
-    jazzcash: {
-      accountNumber: '0301-8923412',
-      accountTitle: 'NUST C2 Food Hub',
-    }
+    easypaisa: { accountNumber: DEMO_NUMBER, accountTitle: DEMO_TITLE },
+    jazzcash: { accountNumber: DEMO_NUMBER, accountTitle: DEMO_TITLE },
   },
   C3: {
     name: 'Concordia 3 (C3 Retro Cafe)',
     short: 'C3 Retro Cafe',
     location: 'Adjacent to SMME & SCME Engineering Sector',
-    easypaisa: {
-      accountNumber: '0347-5349123',
-      accountTitle: 'NUST C3 Retro Cafe',
-    },
-    jazzcash: {
-      accountNumber: '0302-8034523',
-      accountTitle: 'NUST C3 Retro Cafe',
-    }
-  }
+    easypaisa: { accountNumber: DEMO_NUMBER, accountTitle: DEMO_TITLE },
+    jazzcash: { accountNumber: DEMO_NUMBER, accountTitle: DEMO_TITLE },
+  },
 };
