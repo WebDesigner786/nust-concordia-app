@@ -30,7 +30,13 @@ const SCHOOLS = [
 ];
 
 const GENERIC_ERR = 'Something went wrong. Check your internet and try again.';
-const EMAIL_ERR = 'Please use your NUST student email (ending in @student.nust.edu.pk).';
+const EMAIL_ERR = 'Please use your NUST email (for example name.bscs26seecs@seecs.edu.pk or …@student.nust.edu.pk).';
+// NUST student emails come as @student.nust.edu.pk, @<school>.nust.edu.pk or @<school>.edu.pk (e.g. seecs.edu.pk).
+const NUST_SCHOOL_DOMAINS = ['seecs.edu.pk', 'smme.edu.pk', 'scme.edu.pk', 'nbs.edu.pk', 'sada.edu.pk', 's3h.edu.pk', 'sns.edu.pk', 'nice.edu.pk', 'igis.edu.pk', 'asab.edu.pk', 'mcs.edu.pk', 'ceme.edu.pk', 'pnec.edu.pk', 'cae.edu.pk'];
+const isNustEmail = (email: string) => {
+  const domain = email.split('@')[1] || '';
+  return domain === 'nust.edu.pk' || domain.endsWith('.nust.edu.pk') || NUST_SCHOOL_DOMAINS.includes(domain);
+};
 
 export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMode, onLoginSuccess, onPreviewStaff }) => {
   const [mode, setMode] = useState<'login' | 'signup' | 'admin'>(initialMode);
@@ -59,7 +65,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
     const cleanEmail = email.trim().toLowerCase();
     if (!fullName.trim()) return fail('name', 'Please enter your full name.');
     if (!regId.trim()) return fail('regid', 'Please enter your CMS ID.');
-    if (!cleanEmail.endsWith('@student.nust.edu.pk')) return fail('email', EMAIL_ERR);
+    if (!isNustEmail(cleanEmail)) return fail('email', EMAIL_ERR);
     if (password.length < 6) return fail('password', 'Password must be at least 6 characters.');
 
     setLoading(true);
@@ -111,7 +117,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
     e.preventDefault();
     reset();
     const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail.endsWith('@student.nust.edu.pk')) return fail('email', EMAIL_ERR);
+    if (!isNustEmail(cleanEmail)) return fail('email', EMAIL_ERR);
     setLoading(true);
     try {
       const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
@@ -236,10 +242,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMo
           <label htmlFor="email" className={labelCls}>{staff ? 'Staff email' : 'NUST email'}</label>
           <input
             id="email" type="email" value={email} onChange={e => setEmail(e.target.value)} autoComplete="email" required
-            placeholder={mode === 'signup' ? 'name.bese24seecs@student.nust.edu.pk' : undefined}
+            placeholder={mode === 'signup' ? 'name.bscs26seecs@seecs.edu.pk' : undefined}
             aria-invalid={!!err('email')} aria-describedby={describe('email', staff ? undefined : 'email-help')} className={inputCls}
           />
-          {!staff && <p id="email-help" className="mt-1 text-[13px] text-ink-2">Ends in @student.nust.edu.pk</p>}
+          {!staff && <p id="email-help" className="mt-1 text-[13px] text-ink-2">Your NUST email, e.g. …@seecs.edu.pk</p>}
           <FieldError f="email" />
         </div>
         {passwordField(mode === 'signup' ? 'new-password' : 'current-password', mode === 'signup' ? 'At least 6 characters' : undefined)}
