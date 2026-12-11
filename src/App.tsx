@@ -3,336 +3,376 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
-import { 
-  auth, 
-  db, 
-  onAuthStateChanged, 
-  signOut, 
-  doc, 
-  getDoc, 
-  collection, 
-  onSnapshot, 
-  setDoc, 
-  updateDoc, 
-  deleteDoc, 
-  addDoc, 
-  serverTimestamp 
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  auth,
+  db,
+  onAuthStateChanged,
+  signOut,
+  doc,
+  getDoc,
+  collection,
+  onSnapshot,
+  query,
+  where,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  serverTimestamp,
 } from './firebase';
-import { 
-  ConcordiaId, 
-  MenuItem, 
-  CartItem, 
-  Order, 
-  UserProfile, 
-  OrderStatus 
-} from './types';
+import { ConcordiaId, MenuItem, CartItem, Order, UserProfile, OrderStatus } from './types';
 import { DEFAULT_MENU_ITEMS } from './data/defaultMenu';
+import { makeDemoOrders } from './data/demoOrders';
 import { Navbar } from './components/Navbar';
 import { StudentPortal } from './components/StudentPortal';
-import { AdminPortal } from './components/AdminPortal';
-import { AuthModal } from './components/AuthModal';
 import { OrderTrackerModal } from './components/OrderTrackerModal';
-import { ShieldCheck, UtensilsCrossed, AlertCircle } from 'lucide-react';
+import { Footer } from './components/Footer';
+import { DemoStrip } from './components/DemoStrip';
+import { ToastProvider, useToast } from './components/ui/Toast';
+import { WifiOff } from 'lucide-react';
 
-export default function App() {
-  const [currentPortal, setCurrentPortal] = useState<'student' | 'admin'>('student');
+// Staff and sign-in code is only downloaded when someone opens it.
+const AdminPortal = lazy(() => import('./components/AdminPortal').then(m => ({ default: m.AdminPortal })));
+const AuthModal = lazy(() => import('./components/AuthModal').then(m => ({ default: m.AuthModal })));
+
+const SAVE_FAIL = "Couldn't save. Check the internet and try again.";
+
+export type AuthMode = 'login' | 'signup' | 'admin';
+
+function readMenuCache(): MenuItem[] {
+  try {
+    const saved = localStorage.getItem('nust_concordia_menu');
+    return saved ? JSON.parse(saved) : DEFAULT_MENU_ITEMS;
+  } catch {
+    return DEFAULT_MENU_ITEMS;
+  }
+}
+
+function AppInner() {
+  const toast = useToast();
+  const [portal, setPortal] = useState<'student' | 'staff'>('student');
+  const [demoStaff, setDemoStaff] = useState(false);
   const [concordia, setConcordia] = useState<ConcordiaId>('C1');
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isOrderTrackerOpen, setIsOrderTrackerOpen] = useState(false);
+  const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
 
-  // Auth modal state
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [authModalMode, setAuthModalMode] = useState<'login' | 'signup' | 'admin'>('login');
+  const [authModalMode, setAuthModalMode] = useState<AuthMode>('login');
 
-  // Sandbox bypass for email verification during review/grading
-  const [allowSandboxVerification, setAllowSandboxVerification] = useState(false);
-
-  // Live Data collections
-  const [menuItems, setMenuItems] = useState<MenuItem[]>(() => {
-    const saved = localStorage.getItem('nust_concordia_menu');
-    return saved ? JSON.parse(saved) : DEFAULT_MENU_ITEMS;
-  });
-
-  const [orders, setOrders] = useState<Order[]>(() => {
-    const saved = localStorage.getItem('nust_concordia_orders');
-    return saved ? JSON.parse(saved) : [];
-  });
-
-  // Track new order placement alert
+  const [menuItems, setMenuItems] = useState<MenuItem[]>(readMenuCache);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [ordersLoaded, setOrdersLoaded] = useState(false);
   const [justPlacedOrder, setJustPlacedOrder] = useState<Order | null>(null);
 
-  // 1. Listen for Firebase Auth state changes
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (firebaseUser) {
-        try {
-          const userDoc = await getDoc(doc(db, "users", firebaseUser.uid));
-          if (userDoc.exists()) {
-            const data = userDoc.data() as UserProfile;
-            setCurrentUser({
-              ...data,
-              emailVerified: firebaseUser.emailVerified
-            });
-          } else {
-            // Determine role from email
-            const isAdmin = firebaseUser.email?.toLowerCase().includes('admin');
-            const fallbackProfile: UserProfile = {
-              uid: firebaseUser.uid,
-              name: firebaseUser.email?.split('@')[0] || 'NUSTian',
-              dept: isAdmin ? 'Directorate of Services' : 'SEECS',
-              regId: isAdmin ? 'NUST-ADM' : 'CMS-358941',
-              email: firebaseUser.email || '',
-              role: isAdmin ? 'admin' : 'student',
-              emailVerified: firebaseUser.emailVerified
-            };
-            setCurrentUser(fallbackProfile);
-          }
-        } catch (err) {
-          console.warn("Error fetching user profile from Firestore:", err);
-        }
-      } else {
-        // If not authenticated via Firebase, check if demo user was chosen
-        const demoUser = localStorage.getItem('nust_concordia_demo_user');
-        if (demoUser) {
-          try {
-            setCurrentUser(JSON.parse(demoUser));
-          } catch {}
-        }
-      }
-    });
+  // Local-only state for the read-only demo staff view. Never written to Firestore.
+  const [demoOrders, setDemoOrders] = useState<Order[]>([]);
+  const [demoMenu, setDemoMenu] = useState<MenuItem[]>([]);
 
+  useEffect(() => {
+    // Old builds stored a fake admin profile here. Remove it so nothing can restore it.
+    try {
+      localStorage.removeItem('nust_concordia_demo_user');
+      localStorage.removeItem('nust_concordia_orders');
+    } catch { /* storage unavailable */ }
+  }, []);
+
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener('online', on);
+    window.addEventListener('offline', off);
+    return () => {
+      window.removeEventListener('online', on);
+      window.removeEventListener('offline', off);
+    };
+  }, []);
+
+  // 1. Firebase Auth. The role comes only from the users/{uid} document, never from the email.
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async firebaseUser => {
+      if (!firebaseUser) {
+        setCurrentUser(null);
+        setAuthReady(true);
+        return;
+      }
+      try {
+        const userDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
+        if (userDoc.exists()) {
+          const data = userDoc.data() as UserProfile;
+          setCurrentUser({
+            ...data,
+            uid: firebaseUser.uid,
+            role: data.role === 'admin' ? 'admin' : 'student',
+            emailVerified: firebaseUser.emailVerified,
+          });
+        } else {
+          setCurrentUser({
+            uid: firebaseUser.uid,
+            name: firebaseUser.email?.split('@')[0] || 'NUSTian',
+            dept: '',
+            regId: '',
+            email: firebaseUser.email || '',
+            role: 'student',
+            emailVerified: firebaseUser.emailVerified,
+          });
+        }
+      } catch (err) {
+        console.warn('Error fetching user profile from Firestore:', err);
+        setCurrentUser({
+          uid: firebaseUser.uid,
+          name: firebaseUser.email?.split('@')[0] || 'NUSTian',
+          dept: '',
+          regId: '',
+          email: firebaseUser.email || '',
+          role: 'student',
+          emailVerified: firebaseUser.emailVerified,
+        });
+      }
+      setAuthReady(true);
+    });
     return () => unsubscribe();
   }, []);
 
-  // 2. Real-time Firestore sync for Menu Items
+  // 2. Menu is public.
   useEffect(() => {
-    try {
-      const unsubMenu = onSnapshot(collection(db, "menu"), (snapshot) => {
+    const unsubMenu = onSnapshot(
+      collection(db, 'menu'),
+      snapshot => {
         if (!snapshot.empty) {
           const items: MenuItem[] = [];
-          snapshot.forEach(docSnap => {
-            items.push({ id: docSnap.id, ...docSnap.data() } as MenuItem);
-          });
+          snapshot.forEach(docSnap => items.push({ id: docSnap.id, ...docSnap.data() } as MenuItem));
           setMenuItems(items);
-          localStorage.setItem('nust_concordia_menu', JSON.stringify(items));
-        } else {
-          // If Firestore menu is empty, keep default items
-          localStorage.setItem('nust_concordia_menu', JSON.stringify(DEFAULT_MENU_ITEMS));
+          try { localStorage.setItem('nust_concordia_menu', JSON.stringify(items)); } catch { /* ignore */ }
         }
-      }, (err) => {
-        console.warn("Firestore menu onSnapshot notice:", err.message);
-      });
-
-      return () => unsubMenu();
-    } catch (err) {
-      console.warn("Menu listener setup:", err);
-    }
+      },
+      err => console.warn('Firestore menu onSnapshot notice:', err.message),
+    );
+    return () => unsubMenu();
   }, []);
 
-  // 3. Real-time Firestore sync for Orders
+  // 3. Orders: only when signed in. Staff see all orders, students only their own.
+  const uid = currentUser?.uid;
+  const role = currentUser?.role;
   useEffect(() => {
-    try {
-      const unsubOrders = onSnapshot(collection(db, "orders"), (snapshot) => {
-        if (!snapshot.empty) {
-          const list: Order[] = [];
-          snapshot.forEach(docSnap => {
-            const data = docSnap.data();
-            list.push({
-              id: docSnap.id,
-              token: data.token || '#C1-000',
-              concordia: data.concordia || 'C1',
-              userId: data.userId || '',
-              studentName: data.studentName || 'Student',
-              regId: data.regId || 'N/A',
-              dept: data.dept || 'SEECS',
-              studentEmail: data.studentEmail || '',
-              items: data.items || [],
-              subtotal: data.subtotal || 0,
-              trxId: data.trxId || '',
-              paymentMethod: data.paymentMethod || 'EasyPaisa',
-              pickupType: data.pickupType || 'Takeaway Counter',
-              status: data.status || 'PENDING_ADMIN_VERIFY',
-              createdAt: data.createdAt || Date.now(),
-              notes: data.notes
-            });
+    setOrders([]);
+    setOrdersLoaded(false);
+    if (!uid || !role) return;
+    const source = role === 'admin' ? collection(db, 'orders') : query(collection(db, 'orders'), where('userId', '==', uid));
+    const unsub = onSnapshot(
+      source,
+      snapshot => {
+        const list: Order[] = [];
+        snapshot.forEach(docSnap => {
+          const data = docSnap.data();
+          list.push({
+            id: docSnap.id,
+            token: data.token || '#C1-000',
+            concordia: data.concordia || 'C1',
+            userId: data.userId || '',
+            studentName: data.studentName || 'Student',
+            regId: data.regId || 'N/A',
+            dept: data.dept || '',
+            studentEmail: data.studentEmail || '',
+            items: data.items || [],
+            subtotal: data.subtotal || 0,
+            trxId: data.trxId || '',
+            paymentMethod: data.paymentMethod || 'EasyPaisa',
+            pickupType: data.pickupType || 'Takeaway Counter',
+            status: data.status || 'PENDING_ADMIN_VERIFY',
+            createdAt: data.createdAt || Date.now(),
+            notes: data.notes,
           });
-          // Sort newest first
-          list.sort((a, b) => b.createdAt - a.createdAt);
-          setOrders(list);
-          localStorage.setItem('nust_concordia_orders', JSON.stringify(list));
-        }
-      }, (err) => {
-        console.warn("Firestore orders onSnapshot notice:", err.message);
-      });
+        });
+        list.sort((a, b) => b.createdAt - a.createdAt);
+        setOrders(list);
+        setOrdersLoaded(true);
+      },
+      err => {
+        console.warn('Firestore orders onSnapshot notice:', err.message);
+        setOrdersLoaded(true);
+      },
+    );
+    return () => unsub();
+  }, [uid, role]);
 
-      return () => unsubOrders();
-    } catch (err) {
-      console.warn("Orders listener setup:", err);
-    }
+  const enterDemoStaff = useCallback(() => {
+    setDemoOrders(makeDemoOrders());
+    setDemoMenu(menuItems.map(i => ({ ...i })));
+    setDemoStaff(true);
+    setPortal('staff');
+    window.scrollTo({ top: 0 });
+  }, [menuItems]);
+
+  const goStudent = useCallback(() => {
+    setDemoStaff(false);
+    setPortal('student');
+    window.scrollTo({ top: 0 });
   }, []);
-
-  // Quick Demo Role Switcher (Allows evaluator to instantly switch between Student and Admin)
-  const handleQuickDemoSwitch = (role: 'student' | 'admin') => {
-    if (role === 'admin') {
-      const adminProfile: UserProfile = {
-        uid: 'demo-admin-uid-01',
-        name: 'Manager Asim Malik',
-        dept: 'Directorate of Services',
-        regId: 'NUST-ADM-01',
-        email: 'admin@nust.edu.pk',
-        role: 'admin',
-        emailVerified: true
-      };
-      setCurrentUser(adminProfile);
-      localStorage.setItem('nust_concordia_demo_user', JSON.stringify(adminProfile));
-      setCurrentPortal('admin');
-    } else {
-      const studentProfile: UserProfile = {
-        uid: 'demo-student-uid-01',
-        name: 'Hamza Tariq',
-        dept: 'SEECS',
-        regId: 'CMS-358941',
-        email: 'htariq.bese21seecs@student.nust.edu.pk',
-        role: 'student',
-        emailVerified: true
-      };
-      setCurrentUser(studentProfile);
-      localStorage.setItem('nust_concordia_demo_user', JSON.stringify(studentProfile));
-      setCurrentPortal('student');
-    }
-  };
 
   const handleSignOut = async () => {
     try {
       await signOut(auth);
     } catch (err) {
-      console.warn("SignOut notice:", err);
+      console.warn('SignOut notice:', err);
     }
     setCurrentUser(null);
-    localStorage.removeItem('nust_concordia_demo_user');
-    setCurrentPortal('student');
+    setOrders([]);
+    goStudent();
   };
 
-  const handleOpenAuth = (mode: 'login' | 'signup' | 'admin' = 'login') => {
+  const handleOpenAuth = (mode: AuthMode = 'login') => {
     setAuthModalMode(mode);
     setIsAuthModalOpen(true);
   };
 
-  // Order Placement callback
   const handleOrderPlaced = (newOrder: Order) => {
-    setOrders(prev => [newOrder, ...prev]);
-    const updated = [newOrder, ...orders];
-    localStorage.setItem('nust_concordia_orders', JSON.stringify(updated));
+    setOrders(prev => (prev.some(o => o.id === newOrder.id) ? prev : [newOrder, ...prev]));
     setJustPlacedOrder(newOrder);
     setIsOrderTrackerOpen(true);
   };
 
-  // Admin KDS: Update order status (Approve, Ready, Complete, Reject)
-  const handleUpdateOrderStatus = async (orderId: string, newStatus: OrderStatus) => {
-    // 1. Update local reactive state
-    setOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: newStatus } : o));
-    const updated = orders.map(o => o.id === orderId ? { ...o, status: newStatus } : o);
-    localStorage.setItem('nust_concordia_orders', JSON.stringify(updated));
+  // --- Staff actions. Real ones write to Firestore first and report failure. Demo ones stay local. ---
+  const isRealAdmin = currentUser?.role === 'admin';
+  const demoActive = demoStaff;
 
-    // 2. Sync to Firestore
+  const updateOrderStatus = async (orderId: string, newStatus: OrderStatus): Promise<boolean> => {
+    if (demoActive) {
+      setDemoOrders(prev => prev.map(o => (o.id === orderId ? { ...o, status: newStatus } : o)));
+      return true;
+    }
+    if (!isRealAdmin) return false;
     try {
-      await updateDoc(doc(db, "orders", orderId), {
-        status: newStatus,
-        updatedAt: serverTimestamp()
-      });
+      await updateDoc(doc(db, 'orders', orderId), { status: newStatus, updatedAt: serverTimestamp() });
+      setOrders(prev => prev.map(o => (o.id === orderId ? { ...o, status: newStatus } : o)));
+      return true;
     } catch (err) {
-      console.warn("Order status update Firestore notice:", err);
+      console.warn('Order status update failed:', err);
+      toast(SAVE_FAIL, 'error');
+      return false;
     }
   };
 
-  // Menu Management CRUD handlers
-  const handleAddMenuItem = async (itemData: Omit<MenuItem, 'id'>) => {
-    const newId = 'menu-' + Date.now();
-    const newItem: MenuItem = { id: newId, ...itemData };
+  const persistMenu = (items: MenuItem[]) => {
+    setMenuItems(items);
+    try { localStorage.setItem('nust_concordia_menu', JSON.stringify(items)); } catch { /* ignore */ }
+  };
 
-    setMenuItems(prev => [newItem, ...prev]);
-    localStorage.setItem('nust_concordia_menu', JSON.stringify([newItem, ...menuItems]));
-
+  const addMenuItem = async (itemData: Omit<MenuItem, 'id'>): Promise<boolean> => {
+    const newItem: MenuItem = { id: 'menu-' + Date.now(), ...itemData };
+    if (demoActive) {
+      setDemoMenu(prev => [newItem, ...prev]);
+      return true;
+    }
+    if (!isRealAdmin) return false;
     try {
-      await setDoc(doc(db, "menu", newId), newItem);
+      await setDoc(doc(db, 'menu', newItem.id), newItem);
+      persistMenu([newItem, ...menuItems]);
+      return true;
     } catch (err) {
-      console.warn("Add menu item Firestore notice:", err);
+      console.warn('Add menu item failed:', err);
+      toast(SAVE_FAIL, 'error');
+      return false;
     }
   };
 
-  const handleUpdateMenuItem = async (id: string, updates: Partial<MenuItem>) => {
-    setMenuItems(prev => prev.map(i => i.id === id ? { ...i, ...updates } : i));
-    const updated = menuItems.map(i => i.id === id ? { ...i, ...updates } : i);
-    localStorage.setItem('nust_concordia_menu', JSON.stringify(updated));
-
+  const updateMenuItem = async (id: string, updates: Partial<MenuItem>): Promise<boolean> => {
+    if (demoActive) {
+      setDemoMenu(prev => prev.map(i => (i.id === id ? { ...i, ...updates } : i)));
+      return true;
+    }
+    if (!isRealAdmin) return false;
     try {
-      await updateDoc(doc(db, "menu", id), updates);
+      await updateDoc(doc(db, 'menu', id), updates);
+      persistMenu(menuItems.map(i => (i.id === id ? { ...i, ...updates } : i)));
+      return true;
     } catch (err) {
-      console.warn("Update menu item Firestore notice:", err);
+      console.warn('Update menu item failed:', err);
+      toast(SAVE_FAIL, 'error');
+      return false;
     }
   };
 
-  const handleDeleteMenuItem = async (id: string) => {
-    setMenuItems(prev => prev.filter(i => i.id !== id));
-    const updated = menuItems.filter(i => i.id !== id);
-    localStorage.setItem('nust_concordia_menu', JSON.stringify(updated));
-
+  const deleteMenuItem = async (id: string): Promise<boolean> => {
+    if (demoActive) {
+      setDemoMenu(prev => prev.filter(i => i.id !== id));
+      return true;
+    }
+    if (!isRealAdmin) return false;
     try {
-      await deleteDoc(doc(db, "menu", id));
+      await deleteDoc(doc(db, 'menu', id));
+      persistMenu(menuItems.filter(i => i.id !== id));
+      return true;
     } catch (err) {
-      console.warn("Delete menu item Firestore notice:", err);
+      console.warn('Delete menu item failed:', err);
+      toast(SAVE_FAIL, 'error');
+      return false;
     }
   };
 
-  const handleSeedDefaultMenu = async () => {
-    setMenuItems(DEFAULT_MENU_ITEMS);
-    localStorage.setItem('nust_concordia_menu', JSON.stringify(DEFAULT_MENU_ITEMS));
-
+  const seedDefaultMenu = async (): Promise<boolean> => {
+    if (demoActive) {
+      setDemoMenu(DEFAULT_MENU_ITEMS.map(i => ({ ...i })));
+      return true;
+    }
+    if (!isRealAdmin) return false;
     try {
       for (const item of DEFAULT_MENU_ITEMS) {
-        await setDoc(doc(db, "menu", item.id), item);
+        await setDoc(doc(db, 'menu', item.id), item);
       }
+      persistMenu(DEFAULT_MENU_ITEMS);
+      return true;
     } catch (err) {
-      console.warn("Seed menu items Firestore notice:", err);
+      console.warn('Restore menu failed:', err);
+      toast(SAVE_FAIL, 'error');
+      return false;
     }
   };
 
-  const activeOrdersCount = orders.filter(o => 
-    o.status !== 'COMPLETED' && 
-    o.status !== 'REJECTED_FRAUD' &&
-    (!currentUser || currentUser.role === 'admin' || o.userId === currentUser.uid)
+  const myOrders = useMemo(
+    () => (currentUser ? orders.filter(o => o.userId === currentUser.uid) : []),
+    [orders, currentUser],
+  );
+  const activeOrdersCount = myOrders.filter(
+    o => o.status !== 'COMPLETED' && o.status !== 'REJECTED_FRAUD',
   ).length;
+  const cartCount = cart.reduce((sum, i) => sum + i.quantity, 0);
+  const cartTotal = cart.reduce((sum, i) => sum + i.item.price * i.quantity, 0);
+
+  const staffViewOpen = portal === 'staff';
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 selection:bg-emerald-500 selection:text-white">
-      
-      {/* Top Header Navbar */}
+    <div className="min-h-screen bg-canvas text-ink flex flex-col">
+      <DemoStrip demoStaff={demoStaff} onOpenDemoStaff={enterDemoStaff} onBackToStudent={goStudent} />
+
       <Navbar
-        currentPortal={currentPortal}
-        setCurrentPortal={(portal) => {
-          if (portal === 'admin' && (!currentUser || currentUser.role !== 'admin')) {
-            // Direct non-admins to admin auth
-            handleOpenAuth('admin');
-          } else {
-            setCurrentPortal(portal);
-          }
-        }}
+        isStaffView={staffViewOpen}
+        demoStaff={demoStaff}
         currentUser={currentUser}
+        authReady={authReady}
         onOpenAuth={handleOpenAuth}
         onSignOut={handleSignOut}
-        cartCount={cart.reduce((sum, item) => sum + item.quantity, 0)}
+        cartCount={cartCount}
+        cartTotal={cartTotal}
         onOpenCart={() => setIsCartOpen(true)}
         activeOrdersCount={activeOrdersCount}
         onOpenOrders={() => setIsOrderTrackerOpen(true)}
-        onQuickDemoSwitch={handleQuickDemoSwitch}
+        onHome={goStudent}
+        onOpenStaff={() => { setDemoStaff(false); setPortal('staff'); }}
       />
 
-      {/* Main View Area */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6">
-        {currentPortal === 'student' ? (
+      {!online && (
+        <div role="status" className="bg-warn-soft text-warn text-sm font-semibold px-4 py-2 flex items-center justify-center gap-2 text-center">
+          <WifiOff className="size-4 shrink-0" aria-hidden="true" />
+          You're offline. You can browse, but placing an order needs internet.
+        </div>
+      )}
+
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-28 md:pb-10">
+        {!staffViewOpen ? (
           <StudentPortal
             concordia={concordia}
             setConcordia={setConcordia}
@@ -344,46 +384,67 @@ export default function App() {
             isCartOpen={isCartOpen}
             setIsCartOpen={setIsCartOpen}
             onOrderPlaced={handleOrderPlaced}
-            allowSandboxVerification={allowSandboxVerification}
-            setAllowSandboxVerification={setAllowSandboxVerification}
+            onEmailVerified={() => setCurrentUser(u => (u ? { ...u, emailVerified: true } : u))}
           />
         ) : (
-          <AdminPortal
-            currentUser={currentUser}
-            onOpenAuth={handleOpenAuth}
-            orders={orders}
-            menuItems={menuItems}
-            onUpdateOrderStatus={handleUpdateOrderStatus}
-            onAddMenuItem={handleAddMenuItem}
-            onUpdateMenuItem={handleUpdateMenuItem}
-            onDeleteMenuItem={handleDeleteMenuItem}
-            onSeedDefaultMenu={handleSeedDefaultMenu}
-          />
+          <Suspense fallback={<p className="py-16 text-center text-ink-2" role="status">Loading staff screen…</p>}>
+            <AdminPortal
+              currentUser={currentUser}
+              demo={demoStaff}
+              onOpenAuth={handleOpenAuth}
+              onOpenDemo={enterDemoStaff}
+              onBackToStudent={goStudent}
+              onSignOut={handleSignOut}
+              orders={demoStaff ? demoOrders : orders}
+              ordersLoaded={demoStaff ? true : ordersLoaded}
+              menuItems={demoStaff ? demoMenu : menuItems}
+              onUpdateOrderStatus={updateOrderStatus}
+              onAddMenuItem={addMenuItem}
+              onUpdateMenuItem={updateMenuItem}
+              onDeleteMenuItem={deleteMenuItem}
+              onSeedDefaultMenu={seedDefaultMenu}
+            />
+          </Suspense>
         )}
       </main>
 
-      {/* Authentication Modal */}
-      <AuthModal
-        isOpen={isAuthModalOpen}
-        onClose={() => setIsAuthModalOpen(false)}
-        initialMode={authModalMode}
-        onLoginSuccess={(user) => {
-          setCurrentUser(user);
-          localStorage.setItem('nust_concordia_demo_user', JSON.stringify(user));
-          if (user.role === 'admin') {
-            setCurrentPortal('admin');
-          }
-        }}
-      />
+      <Footer onOpenStaffSignIn={() => handleOpenAuth('admin')} onOpenDemoStaff={enterDemoStaff} />
 
-      {/* Real-Time Order Token Tracker Modal */}
+      {isAuthModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            isOpen={isAuthModalOpen}
+            onClose={() => setIsAuthModalOpen(false)}
+            initialMode={authModalMode}
+            onPreviewStaff={() => { setIsAuthModalOpen(false); enterDemoStaff(); }}
+            onLoginSuccess={user => {
+              setCurrentUser(user);
+              if (user.role === 'admin') {
+                setDemoStaff(false);
+                setPortal('staff');
+              }
+            }}
+          />
+        </Suspense>
+      )}
+
       <OrderTrackerModal
         isOpen={isOrderTrackerOpen}
         onClose={() => setIsOrderTrackerOpen(false)}
-        orders={orders}
-        studentUserId={currentUser?.role === 'student' ? currentUser.uid : undefined}
+        orders={myOrders}
+        signedIn={!!currentUser}
+        highlightToken={justPlacedOrder?.token}
+        onSignIn={() => { setIsOrderTrackerOpen(false); handleOpenAuth('login'); }}
+        onBrowse={() => { setIsOrderTrackerOpen(false); goStudent(); }}
       />
-
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ToastProvider>
+      <AppInner />
+    </ToastProvider>
   );
 }

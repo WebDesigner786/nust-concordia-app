@@ -1,726 +1,420 @@
-import React, { useState } from 'react';
-import { 
-  ConcordiaId, 
-  MenuItem, 
-  Order, 
-  UserProfile, 
-  OrderStatus 
-} from '../types';
-import { 
-  ChefHat, 
-  ShieldCheck, 
-  AlertTriangle, 
-  CheckCircle2, 
-  Clock, 
-  Search, 
-  Plus, 
-  Trash2, 
-  Edit3, 
-  X, 
-  Check, 
-  Copy, 
-  Building2, 
-  Sparkles, 
-  Ban,
-  Filter,
-  DollarSign,
-  Utensils,
-  Layers,
-  ArrowRight
-} from 'lucide-react';
-import { 
-  db, 
-  doc, 
-  updateDoc, 
-  deleteDoc, 
-  addDoc, 
-  collection, 
-  serverTimestamp 
-} from '../firebase';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertCircle, Check, ChefHat, Copy, Info, Lock, Pencil, Trash2 } from 'lucide-react';
+import { Category, ConcordiaId, MenuItem, Order, OrderStatus, UserProfile } from '../types';
 import { CONCORDIA_ACCOUNTS } from '../data/defaultMenu';
+import { Sheet } from './ui/Sheet';
+import { Confirm } from './ui/Confirm';
+import { FoodImage } from './ui/FoodImage';
+import { useToast } from './ui/Toast';
+import { CATEGORY_LABEL, PICKUP_LABEL, STAFF_STATUS_LABEL, formatRs, groupDigits, timeAgo } from './ui/labels';
+import { btnGhost, btnInk, btnOk, btnPrimary, btnSecondary, btnDanger, focusRing, iconBtn, inputCls, labelCls } from './ui/styles';
 
-interface AdminPortalProps {
+interface Props {
   currentUser: UserProfile | null;
+  demo: boolean;
   onOpenAuth: (mode?: 'login' | 'signup' | 'admin') => void;
+  onOpenDemo: () => void;
+  onBackToStudent: () => void;
+  onSignOut: () => void;
   orders: Order[];
+  ordersLoaded: boolean;
   menuItems: MenuItem[];
-  onUpdateOrderStatus: (orderId: string, newStatus: OrderStatus) => Promise<void>;
-  onAddMenuItem: (item: Omit<MenuItem, 'id'>) => Promise<void>;
-  onUpdateMenuItem: (id: string, updates: Partial<MenuItem>) => Promise<void>;
-  onDeleteMenuItem: (id: string) => Promise<void>;
-  onSeedDefaultMenu: () => Promise<void>;
+  onUpdateOrderStatus: (orderId: string, newStatus: OrderStatus) => Promise<boolean>;
+  onAddMenuItem: (item: Omit<MenuItem, 'id'>) => Promise<boolean>;
+  onUpdateMenuItem: (id: string, updates: Partial<MenuItem>) => Promise<boolean>;
+  onDeleteMenuItem: (id: string) => Promise<boolean>;
+  onSeedDefaultMenu: () => Promise<boolean>;
 }
 
-export const AdminPortal: React.FC<AdminPortalProps> = ({
-  currentUser,
-  onOpenAuth,
-  orders,
-  menuItems,
-  onUpdateOrderStatus,
-  onAddMenuItem,
-  onUpdateMenuItem,
-  onDeleteMenuItem,
-  onSeedDefaultMenu
-}) => {
-  const [selectedConcordia, setSelectedConcordia] = useState<ConcordiaId | 'ALL'>('C1');
-  const [activeTab, setActiveTab] = useState<'KDS' | 'MENU'>('KDS');
-  const [statusFilter, setStatusFilter] = useState<string>('ACTIVE');
-  const [copiedTrxId, setCopiedTrxId] = useState<string | null>(null);
+type Filter = 'ACTIVE' | 'PENDING' | 'PREPARING' | 'READY' | 'COMPLETED' | 'ALL';
+type Dish = Omit<MenuItem, 'id'>;
+const MENU_CATS: Exclude<Category, 'All'>[] = ['Fast Food', 'Desi Meals', 'Beverages', 'Snacks'];
+const CAFES: ConcordiaId[] = ['C1', 'C2', 'C3'];
+const STATUS_STYLE: Record<OrderStatus, { border: string; pill: string }> = {
+  PENDING_ADMIN_VERIFY: { border: 'border-l-warn', pill: 'bg-warn-soft text-warn' },
+  PREPARING: { border: 'border-l-info', pill: 'bg-info-soft text-info' },
+  READY_FOR_PICKUP: { border: 'border-l-ok', pill: 'bg-ok-soft text-ok' },
+  COMPLETED: { border: 'border-l-line', pill: 'bg-surface-2 text-ink-2' },
+  REJECTED_FRAUD: { border: 'border-l-bad', pill: 'bg-bad-soft text-bad' },
+};
+const ph = 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c';
 
-  // New Menu Item Form Modal
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [newItemName, setNewItemName] = useState('');
-  const [newItemPrice, setNewItemPrice] = useState(250);
-  const [newItemCategory, setNewItemCategory] = useState<'Fast Food' | 'Desi Meals' | 'Beverages' | 'Snacks'>('Fast Food');
-  const [newItemConcordia, setNewItemConcordia] = useState<ConcordiaId>('C1');
-  const [newItemDesc, setNewItemDesc] = useState('');
-  const [newItemImage, setNewItemImage] = useState('https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=500&auto=format&fit=crop&q=60');
-
-  // Edit Price Inline
-  const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
-  const [tempPrice, setTempPrice] = useState<number>(0);
-
-  // SECURED ACCESS CONTROL CHECK:
-  // Non-admin student users MUST be completely blocked from accessing the Admin view
-  if (!currentUser || currentUser.role !== 'admin') {
-    return (
-      <div className="max-w-2xl mx-auto my-12 p-8 rounded-3xl bg-slate-900 border border-slate-800 shadow-2xl text-center space-y-6">
-        <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center mx-auto text-amber-400">
-          <ShieldCheck className="w-8 h-8" />
+const OrderCard: React.FC<{
+  order: Order;
+  now: number;
+  onAdvance: (o: Order, s: OrderStatus) => void;
+  onReject: (o: Order) => void;
+  onCopy: (trx: string) => void;
+}> = ({ order, now, onAdvance, onReject, onCopy }) => {
+  const st = STATUS_STYLE[order.status];
+  return (
+    <article className={`rounded-2xl border-l-4 bg-surface p-4 shadow-card ${st.border}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3">
+          <p className="font-mono text-[28px] font-extrabold leading-8 tabular-nums">{order.token}</p>
+          <span className={`rounded-full px-3 py-1 text-[13px] font-bold ${st.pill}`}>{STAFF_STATUS_LABEL[order.status]}</span>
         </div>
-        <div>
-          <h2 className="text-2xl font-black text-white">
-            Restricted Admin KDS Portal
-          </h2>
-          <p className="text-sm text-slate-400 mt-2">
-            This dashboard is exclusively reserved for Concordia Cafeteria Managers & NUST Directorate of Services to verify 11-digit TRX payments and oversee kitchen orders.
+        <div className="flex items-center gap-2 text-xs font-semibold text-ink-3">
+          <span>{timeAgo(order.createdAt, now)}</span>
+          <span className="rounded-full bg-surface-2 px-2 py-0.5 text-ink-2">{PICKUP_LABEL[order.pickupType]}</span>
+        </div>
+      </div>
+      <ul className="mt-3 space-y-0.5 text-[17px] font-semibold">
+        {order.items.map(i => <li key={i.id}>{i.quantity} × {i.name}</li>)}
+      </ul>
+      <p className="mt-2 text-base font-bold tabular-nums">Total {formatRs(order.subtotal)}</p>
+      <p className="mt-1 text-sm text-ink-2">
+        {order.studentName}{order.dept ? ` · ${order.dept}` : ''}{order.regId && order.regId !== 'N/A' ? ` · CMS ${order.regId}` : ''}
+      </p>
+
+      {order.status === 'PENDING_ADMIN_VERIFY' && (
+        <div className="mt-3 rounded-xl bg-warn-soft p-3">
+          <p className="text-xs font-semibold text-warn">Check payment · {order.paymentMethod}</p>
+          <div className="mt-1 flex items-center justify-between gap-3">
+            <p className="font-mono text-xl font-bold tabular-nums text-ink">{groupDigits(order.trxId, 4)}</p>
+            <button type="button" onClick={() => onCopy(order.trxId)} aria-label={`Copy transaction ID for ${order.token}`} className={`${btnSecondary} h-11 px-3`}>
+              <Copy className="size-4" aria-hidden="true" /> Copy
+            </button>
+          </div>
+          <p className="mt-1 text-[13px] text-ink-2">
+            Find this ID in the cafe phone's {order.paymentMethod} SMS and check the amount is {formatRs(order.subtotal)}.
           </p>
-          {currentUser && currentUser.role === 'student' && (
-            <div className="mt-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs inline-block">
-              Logged in as Student (<span className="font-bold">{currentUser.name} - {currentUser.dept}</span>). Students are barred from accessing kitchen control systems.
-            </div>
-          )}
         </div>
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-          <button
-            onClick={() => onOpenAuth('admin')}
-            className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition shadow-lg shadow-amber-500/20"
-          >
-            Sign In with Admin Credentials
-          </button>
+      )}
+
+      <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+        {order.status === 'PENDING_ADMIN_VERIFY' && (
+          <>
+            <button type="button" className={`${btnOk} flex-1`} onClick={() => onAdvance(order, 'PREPARING')}>Payment found · Start cooking</button>
+            <button type="button" className={`${btnDanger} h-13 sm:w-auto`} onClick={() => onReject(order)}>Payment not found</button>
+          </>
+        )}
+        {order.status === 'PREPARING' && (
+          <button type="button" className={`${btnPrimary} h-13 flex-1`} onClick={() => onAdvance(order, 'READY_FOR_PICKUP')}>Mark ready</button>
+        )}
+        {order.status === 'READY_FOR_PICKUP' && (
+          <button type="button" className={`${btnInk} flex-1`} onClick={() => onAdvance(order, 'COMPLETED')}>Collected</button>
+        )}
+        {order.status === 'COMPLETED' && (
+          <p className="flex items-center gap-1 text-sm font-semibold text-ink-3"><Check className="size-4" aria-hidden="true" /> Collected</p>
+        )}
+        {order.status === 'REJECTED_FRAUD' && <p className="text-sm font-semibold text-bad">Payment not found</p>}
+      </div>
+    </article>
+  );
+};
+
+export const AdminPortal: React.FC<Props> = ({
+  currentUser, demo, onOpenAuth, onOpenDemo, onBackToStudent, onSignOut, orders, ordersLoaded, menuItems,
+  onUpdateOrderStatus, onAddMenuItem, onUpdateMenuItem, onDeleteMenuItem, onSeedDefaultMenu,
+}) => {
+  const toast = useToast();
+  const [cafe, setCafe] = useState<ConcordiaId | 'ALL'>('C1');
+  const [tab, setTab] = useState<'ORDERS' | 'MENU'>('ORDERS');
+  const [filter, setFilter] = useState<Filter>('ACTIVE');
+  const [now, setNow] = useState(() => Date.now());
+  const [rejecting, setRejecting] = useState<Order | null>(null);
+  const [deleting, setDeleting] = useState<MenuItem | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [tempPrice, setTempPrice] = useState('');
+  const [draft, setDraft] = useState<Dish & { priceText: string }>({
+    name: '', description: '', price: 0, priceText: '250', category: 'Fast Food', concordia: 'C1', imageUrl: '', isAvailable: true, prepTimeMinutes: 10,
+  });
+
+  const isStaff = demo || currentUser?.role === 'admin';
+
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 30000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const inCafe = useMemo(() => orders.filter(o => cafe === 'ALL' || o.concordia === cafe), [orders, cafe]);
+  const count = (f: (o: Order) => boolean) => inCafe.filter(f).length;
+  const isOpen = (o: Order) => o.status !== 'COMPLETED' && o.status !== 'REJECTED_FRAUD';
+  const newCount = count(o => o.status === 'PENDING_ADMIN_VERIFY');
+  const allNew = orders.filter(o => o.status === 'PENDING_ADMIN_VERIFY').length;
+
+  const filtered = useMemo(() => {
+    const byFilter: Record<Filter, (o: Order) => boolean> = {
+      ACTIVE: isOpen,
+      PENDING: o => o.status === 'PENDING_ADMIN_VERIFY',
+      PREPARING: o => o.status === 'PREPARING',
+      READY: o => o.status === 'READY_FOR_PICKUP',
+      COMPLETED: o => o.status === 'COMPLETED',
+      ALL: () => true,
+    };
+    return inCafe.filter(byFilter[filter]);
+  }, [inCafe, filter]);
+
+  const menuInCafe = useMemo(() => menuItems.filter(i => cafe === 'ALL' || i.concordia === cafe), [menuItems, cafe]);
+
+  if (!isStaff) {
+    return (
+      <div className="mx-auto my-8 max-w-xl space-y-5 rounded-3xl bg-surface p-8 text-center shadow-card">
+        <div className="mx-auto grid size-14 place-items-center rounded-full bg-warn-soft text-warn"><Lock className="size-7" aria-hidden="true" /></div>
+        <h1 className="text-2xl font-bold">Staff only</h1>
+        <p className="text-ink-2">This screen is for Concordia cafe staff to confirm payments and manage orders.</p>
+        {currentUser && (
+          <p className="rounded-xl bg-info-soft p-3 text-sm text-info">
+            You're signed in as a student ({currentUser.name}). Sign out and use a staff account.
+          </p>
+        )}
+        <div className="flex flex-col justify-center gap-2 sm:flex-row">
+          <button type="button" className={btnPrimary} onClick={() => onOpenAuth('admin')}>Staff sign-in</button>
+          <button type="button" className={btnSecondary} onClick={onBackToStudent}>Back to the menu</button>
         </div>
+        <button type="button" className={`${btnGhost} text-sm underline`} onClick={onOpenDemo}>Preview the staff screen (demo)</button>
       </div>
     );
   }
 
-  // Filter orders by concordia & status
-  const filteredOrders = orders.filter(order => {
-    const matchesConcordia = selectedConcordia === 'ALL' || order.concordia === selectedConcordia;
-    if (!matchesConcordia) return false;
-
-    if (statusFilter === 'ACTIVE') {
-      return order.status !== 'COMPLETED' && order.status !== 'REJECTED_FRAUD';
-    }
-    if (statusFilter === 'PENDING') {
-      return order.status === 'PENDING_ADMIN_VERIFY';
-    }
-    if (statusFilter === 'PREPARING') {
-      return order.status === 'PREPARING';
-    }
-    if (statusFilter === 'READY') {
-      return order.status === 'READY_FOR_PICKUP';
-    }
-    if (statusFilter === 'COMPLETED') {
-      return order.status === 'COMPLETED';
-    }
-    return true;
-  });
-
-  // Filter menu items by concordia
-  const filteredMenuItems = menuItems.filter(item => {
-    return selectedConcordia === 'ALL' || item.concordia === selectedConcordia;
-  });
-
-  const handleCopyTrx = (trx: string) => {
-    navigator.clipboard.writeText(trx);
-    setCopiedTrxId(trx);
-    setTimeout(() => setCopiedTrxId(null), 2000);
+  const advance = async (o: Order, s: OrderStatus) => {
+    const ok = await onUpdateOrderStatus(o.id, s);
+    if (ok) toast(`${o.token} moved to ${STAFF_STATUS_LABEL[s]}`);
+  };
+  const copyTrx = async (trx: string) => {
+    try { await navigator.clipboard.writeText(trx); toast('Copied'); }
+    catch { toast("Couldn't copy. Select the ID and copy it by hand.", 'error'); }
   };
 
-  const handleSaveNewItem = async (e: React.FormEvent) => {
+  const saveDish = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newItemName.trim()) return;
-
-    await onAddMenuItem({
-      name: newItemName.trim(),
-      price: Number(newItemPrice),
-      category: newItemCategory,
-      concordia: newItemConcordia,
-      description: newItemDesc.trim() || 'Prepared fresh at Concordia cafe.',
-      imageUrl: newItemImage.trim(),
-      isAvailable: true,
-      prepTimeMinutes: 10
+    const price = Number(draft.priceText);
+    if (!draft.name.trim() || !(price > 0)) return;
+    const { priceText: _p, ...rest } = draft;
+    const ok = await onAddMenuItem({
+      ...rest,
+      name: draft.name.trim(),
+      price,
+      description: draft.description.trim() || 'Prepared fresh at Concordia cafe.',
+      imageUrl: draft.imageUrl.trim() || ph,
     });
-
-    setIsAddModalOpen(false);
-    setNewItemName('');
-    setNewItemDesc('');
+    if (ok) {
+      setAddOpen(false);
+      setDraft(d => ({ ...d, name: '', description: '', imageUrl: '' }));
+      toast('Dish added');
+    }
   };
 
-  const pendingCount = orders.filter(o => o.status === 'PENDING_ADMIN_VERIFY').length;
+  const savePrice = async (item: MenuItem) => {
+    const price = Number(tempPrice);
+    if (!(price > 0)) return;
+    if (await onUpdateMenuItem(item.id, { price })) { setEditingId(null); toast('Price saved'); }
+  };
+
+  const showColumns = tab === 'ORDERS' && filter === 'ACTIVE';
+  const cols: { id: OrderStatus; label: string }[] = [
+    { id: 'PENDING_ADMIN_VERIFY', label: 'New' },
+    { id: 'PREPARING', label: 'Cooking' },
+    { id: 'READY_FOR_PICKUP', label: 'Ready' },
+  ];
+  const card = (o: Order) => (
+    <OrderCard key={o.id} order={o} now={now} onAdvance={advance} onReject={setRejecting} onCopy={copyTrx} />
+  );
+  const filters: [Filter, string][] = [
+    ['ACTIVE', `All open (${count(isOpen)})`],
+    ['PENDING', `New (${newCount})`],
+    ['PREPARING', `Cooking (${count(o => o.status === 'PREPARING')})`],
+    ['READY', `Ready (${count(o => o.status === 'READY_FOR_PICKUP')})`],
+    ['COMPLETED', 'Collected'],
+    ['ALL', 'All'],
+  ];
 
   return (
-    <div className="space-y-6 pb-20">
-      
-      {/* Admin Top Header Card */}
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 md:p-6 shadow-xl relative overflow-hidden">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs font-bold mb-2">
-              <ChefHat className="w-3.5 h-3.5" />
-              <span>Concordia Operations & Kitchen Control System</span>
-            </div>
-            <h1 className="text-2xl md:text-3xl font-black text-white tracking-tight">
-              KDS Manager • {selectedConcordia === 'ALL' ? 'All Concordias' : CONCORDIA_ACCOUNTS[selectedConcordia].name}
-            </h1>
-            <p className="text-xs md:text-sm text-slate-400 mt-1">
-              Cross-check 11-digit SMS receipts, approve kitchen orders, and manage live food catalog.
-            </p>
-          </div>
-
-          {/* Concordia Selector */}
-          <div className="flex items-center gap-1.5 p-1.5 bg-slate-950 rounded-2xl border border-slate-800 flex-wrap">
-            {(['C1', 'C2', 'C3', 'ALL'] as (ConcordiaId | 'ALL')[]).map(cid => (
-              <button
-                key={cid}
-                onClick={() => setSelectedConcordia(cid)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-black transition ${
-                  selectedConcordia === cid
-                    ? 'bg-amber-500 text-slate-950 shadow-md shadow-amber-500/30'
-                    : 'text-slate-400 hover:text-white hover:bg-slate-900'
-                }`}
-              >
-                {cid === 'ALL' ? 'All Facilities' : cid}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Navigation Tabs */}
-        <div className="mt-6 pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setActiveTab('KDS')}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
-                activeTab === 'KDS'
-                  ? 'bg-emerald-600 text-white shadow-md'
-                  : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
-              }`}
-            >
-              <ChefHat className="w-4 h-4" />
-              <span>Kitchen Display Queue</span>
-              {pendingCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-black bg-amber-400 text-slate-950">
-                  {pendingCount}
-                </span>
-              )}
+    <div className="space-y-5">
+      {demo && (
+        <p role="status" className="flex items-center gap-2 rounded-xl bg-warn-soft p-3 text-sm font-semibold text-warn">
+          <Info className="size-4 shrink-0" aria-hidden="true" /> Demo: nothing is saved. These are sample orders on your device only.
+        </p>
+      )}
+      <div className="flex flex-col gap-4 rounded-2xl bg-surface p-4 shadow-card lg:flex-row lg:items-center lg:justify-between">
+        <h1 className="text-2xl font-bold">
+          {tab === 'ORDERS' ? 'Orders' : 'Menu'} · {cafe === 'ALL' ? 'All cafes' : CONCORDIA_ACCOUNTS[cafe].short}
+        </h1>
+        <div role="group" aria-label="Cafe" className="flex flex-wrap gap-1 rounded-xl bg-surface-2 p-1">
+          {([...CAFES, 'ALL'] as (ConcordiaId | 'ALL')[]).map(c => (
+            <button key={c} type="button" aria-pressed={cafe === c} onClick={() => setCafe(c)}
+              className={`h-11 min-w-14 flex-1 rounded-lg px-3 text-[15px] font-semibold ${focusRing} ${cafe === c ? 'bg-surface text-ink shadow-card' : 'text-ink-2'}`}>
+              {c === 'ALL' ? 'All cafes' : c}
             </button>
-
-            <button
-              onClick={() => setActiveTab('MENU')}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
-                activeTab === 'MENU'
-                  ? 'bg-emerald-600 text-white shadow-md'
-                  : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
-              }`}
-            >
-              <Utensils className="w-4 h-4" />
-              <span>Menu Management (CRUD)</span>
-            </button>
-          </div>
-
-          <div className="text-xs text-slate-400 font-mono">
-            Manager: <span className="text-white font-bold">{currentUser.name}</span>
-          </div>
+          ))}
         </div>
       </div>
 
-      {/* TAB 1: KITCHEN DISPLAY QUEUE (KDS) */}
-      {activeTab === 'KDS' && (
-        <div className="space-y-4">
-          
-          {/* Status Filters */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            {[
-              { id: 'ACTIVE', label: 'Active Pipeline' },
-              { id: 'PENDING', label: 'Pending Payment Verify' },
-              { id: 'PREPARING', label: 'In Kitchen (Preparing)' },
-              { id: 'READY', label: 'Ready for Pickup' },
-              { id: 'COMPLETED', label: 'Completed' },
-              { id: 'ALL', label: 'Show All' }
-            ].map(f => (
-              <button
-                key={f.id}
-                onClick={() => setStatusFilter(f.id)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${
-                  statusFilter === f.id
-                    ? 'bg-slate-800 text-emerald-400 border border-emerald-500/40 shadow-sm'
-                    : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
-                }`}
-              >
-                {f.label}
+      <div role="tablist" aria-label="Staff sections" className="flex gap-2">
+        {(['ORDERS', 'MENU'] as const).map(t => (
+          <button key={t} role="tab" aria-selected={tab === t} type="button" onClick={() => setTab(t)}
+            className={`inline-flex h-11 items-center gap-2 rounded-full px-5 text-[15px] font-semibold ${focusRing} ${tab === t ? 'bg-ink text-canvas' : 'border border-line bg-surface text-ink-2'}`}>
+            {t === 'ORDERS' ? 'Orders' : 'Menu'}
+            {t === 'ORDERS' && allNew > 0 && <span aria-live="polite" className="grid min-w-5 place-items-center rounded-full bg-warn px-1 text-xs font-bold text-white">{allNew}</span>}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'ORDERS' ? (
+        <section aria-label="Orders" className="space-y-4">
+          <p className="text-sm text-ink-2">Check the payment, start cooking, mark ready. New orders appear live.</p>
+          <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 sm:mx-0 sm:px-0">
+            {filters.map(([id, label]) => (
+              <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}
+                className={`h-11 shrink-0 rounded-full px-4 text-[14px] font-semibold ${focusRing} ${filter === id ? 'bg-ink text-canvas' : 'border border-line bg-surface text-ink-2'}`}>
+                {label}
               </button>
             ))}
           </div>
 
-          {/* Orders Cards Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filteredOrders.map(order => {
-              const isPending = order.status === 'PENDING_ADMIN_VERIFY';
-              const isPreparing = order.status === 'PREPARING';
-              const isReady = order.status === 'READY_FOR_PICKUP';
-              const isCompleted = order.status === 'COMPLETED';
-              const isFraud = order.status === 'REJECTED_FRAUD';
-
-              return (
-                <div
-                  key={order.id}
-                  className={`bg-slate-900 border rounded-2xl p-5 shadow-xl transition flex flex-col justify-between ${
-                    isPending
-                      ? 'border-amber-500/50 ring-1 ring-amber-500/30'
-                      : isPreparing
-                      ? 'border-cyan-500/40'
-                      : isReady
-                      ? 'border-emerald-500/50'
-                      : 'border-slate-800 opacity-80'
-                  }`}
-                >
-                  <div className="space-y-4">
-                    {/* Top Order Token & Status Pill */}
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="text-base font-black font-mono text-white bg-slate-950 px-2.5 py-1 rounded-xl border border-slate-800">
-                          {order.token}
-                        </span>
-                        <span className="text-xs px-2 py-0.5 rounded font-black bg-slate-800 text-slate-300">
-                          {order.concordia}
-                        </span>
-                      </div>
-
-                      {isPending && (
-                        <span className="px-2.5 py-1 rounded-lg text-[10px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1 animate-pulse">
-                          <Clock className="w-3 h-3" />
-                          PENDING VERIFY
-                        </span>
-                      )}
-                      {isPreparing && (
-                        <span className="px-2.5 py-1 rounded-lg text-[10px] font-black bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 flex items-center gap-1">
-                          <ChefHat className="w-3 h-3" />
-                          PREPARING
-                        </span>
-                      )}
-                      {isReady && (
-                        <span className="px-2.5 py-1 rounded-lg text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1">
-                          <CheckCircle2 className="w-3 h-3" />
-                          READY FOR PICKUP
-                        </span>
-                      )}
-                      {isCompleted && (
-                        <span className="px-2.5 py-1 rounded-lg text-[10px] font-black bg-slate-800 text-slate-400">
-                          COMPLETED
-                        </span>
-                      )}
-                      {isFraud && (
-                        <span className="px-2.5 py-1 rounded-lg text-[10px] font-black bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                          REJECTED FRAUD
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Student Info Box */}
-                    <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1">
-                      <div className="flex justify-between font-bold text-white">
-                        <span>{order.studentName}</span>
-                        <span className="text-emerald-400">{order.dept}</span>
-                      </div>
-                      <div className="flex justify-between text-[11px] text-slate-400">
-                        <span>CMS ID: {order.regId}</span>
-                        <span>{order.pickupType}</span>
-                      </div>
-                    </div>
-
-                    {/* Anti-Scam Layer 2 Cross-Check Box */}
-                    <div className="p-3 rounded-xl bg-slate-950 border border-amber-500/30 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1">
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          Layer 2: SMS TRX Check
-                        </span>
-                        <span className="text-[10px] text-slate-400 font-semibold">
-                          {order.paymentMethod}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center justify-between bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-800">
-                        <span className="font-mono text-xs font-black text-amber-300 tracking-wider">
-                          TRX: {order.trxId}
-                        </span>
-                        <button
-                          onClick={() => handleCopyTrx(order.trxId)}
-                          className="p-1 rounded text-slate-400 hover:text-white transition"
-                          title="Copy TRX ID to search SMS"
-                        >
-                          {copiedTrxId === order.trxId ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-400" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      </div>
-                      <p className="text-[10px] text-slate-400">
-                        Cross-check with counter phone SMS before tapping approve.
-                      </p>
-                    </div>
-
-                    {/* Ordered Items List */}
-                    <div className="space-y-1.5">
-                      <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">
-                        Ordered Items
-                      </span>
-                      <div className="space-y-1 max-h-36 overflow-y-auto">
-                        {order.items.map((it, idx) => (
-                          <div key={idx} className="flex justify-between text-xs text-slate-300">
-                            <span>{it.quantity}x {it.name}</span>
-                            <span className="font-mono text-slate-400">Rs. {it.price * it.quantity}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Subtotal */}
-                    <div className="pt-2 border-t border-slate-800 flex justify-between items-center text-sm font-bold">
-                      <span className="text-slate-400">Total Charged:</span>
-                      <span className="text-emerald-400 font-black text-base">Rs. {order.subtotal}</span>
-                    </div>
-                  </div>
-
-                  {/* KDS Action Buttons */}
-                  <div className="mt-4 pt-3 border-t border-slate-800 space-y-2">
-                    {isPending && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          onClick={() => onUpdateOrderStatus(order.id, 'PREPARING')}
-                          className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-md shadow-emerald-600/30 transition flex items-center justify-center gap-1.5"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Approve & Verify</span>
-                        </button>
-
-                        <button
-                          onClick={() => onUpdateOrderStatus(order.id, 'REJECTED_FRAUD')}
-                          className="py-2.5 px-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-800 text-xs font-bold transition flex items-center justify-center gap-1"
-                        >
-                          <Ban className="w-3.5 h-3.5" />
-                          <span>Reject Fake</span>
-                        </button>
-                      </div>
-                    )}
-
-                    {isPreparing && (
-                      <button
-                        onClick={() => onUpdateOrderStatus(order.id, 'READY_FOR_PICKUP')}
-                        className="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-black text-xs shadow-md shadow-cyan-600/30 transition flex items-center justify-center gap-2"
-                      >
-                        <ChefHat className="w-4 h-4" />
-                        <span>Mark Ready for Pickup</span>
-                      </button>
-                    )}
-
-                    {isReady && (
-                      <button
-                        onClick={() => onUpdateOrderStatus(order.id, 'COMPLETED')}
-                        className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-md shadow-emerald-600/30 transition flex items-center justify-center gap-2"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>Complete Order & Archive</span>
-                      </button>
-                    )}
-
-                    {isCompleted && (
-                      <div className="text-center py-1 text-xs text-slate-500 font-semibold flex items-center justify-center gap-1">
-                        <Check className="w-3.5 h-3.5 text-emerald-500" />
-                        <span>Order Fulfilled & Handed Over</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {filteredOrders.length === 0 && (
-            <div className="text-center py-16 bg-slate-900 border border-slate-800 rounded-3xl p-8">
-              <ChefHat className="w-12 h-12 text-slate-600 mx-auto mb-3" />
-              <h3 className="text-base font-bold text-white">No Orders in this View</h3>
-              <p className="text-xs text-slate-400 mt-1">
-                New student orders submitted with verified 11-digit TRX will stream in here live.
-              </p>
+          {!ordersLoaded ? (
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3" aria-busy="true">
+              {[0, 1, 2].map(i => <div key={i} className="h-56 rounded-2xl bg-surface-2 shimmer" />)}
             </div>
+          ) : filtered.length === 0 ? (
+            <div className="flex flex-col items-center gap-2 rounded-2xl bg-surface p-10 text-center shadow-card">
+              <ChefHat className="size-10 text-ink-3" aria-hidden="true" />
+              <p className="text-lg font-bold">No orders here right now</p>
+              <p className="text-sm text-ink-2">New orders appear here by themselves.</p>
+            </div>
+          ) : showColumns ? (
+            <>
+              <ul className="hidden gap-4 lg:grid lg:grid-cols-3">
+                {cols.map(c => {
+                  const list = filtered.filter(o => o.status === c.id);
+                  return (
+                    <li key={c.id} className="space-y-3">
+                      <h2 className="text-base font-bold">{c.label} <span className="text-ink-3">{list.length}</span></h2>
+                      {list.map(card)}
+                    </li>
+                  );
+                })}
+              </ul>
+              <div className="grid gap-4 md:grid-cols-2 lg:hidden">{filtered.map(card)}</div>
+            </>
+          ) : (
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">{filtered.map(card)}</div>
           )}
-
-        </div>
+        </section>
+      ) : (
+        <section aria-label="Menu" className="space-y-4">
+          <div className="flex flex-col gap-3 rounded-2xl bg-surface p-4 shadow-card sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-ink-2">Mark dishes sold out, change prices or add new ones. Students see changes straight away.</p>
+            <div className="flex gap-2">
+              <button type="button" className={btnPrimary} onClick={() => setAddOpen(true)}>Add dish</button>
+              <button type="button" className={btnGhost} onClick={() => setRestoring(true)}>Restore sample menu</button>
+            </div>
+          </div>
+          <div className="hidden grid-cols-[3fr_1fr_1fr_1fr_1.2fr_auto] gap-3 px-4 text-xs font-semibold text-ink-3 lg:grid">
+            <span>Dish</span><span>Cafe</span><span>Category</span><span>Price</span><span>Available</span><span className="sr-only">Actions</span>
+          </div>
+          <ul className="space-y-3 lg:space-y-2">
+            {menuInCafe.map(item => (
+              <li key={item.id} className="flex flex-wrap items-center gap-3 rounded-2xl bg-surface p-3 shadow-card lg:grid lg:grid-cols-[3fr_1fr_1fr_1fr_1.2fr_auto] lg:py-2">
+                <div className="flex min-w-0 flex-1 items-center gap-3 lg:flex-none">
+                  <FoodImage src={item.imageUrl} alt="" w={96} h={96} className="size-12 shrink-0 rounded-lg" />
+                  <span className="truncate text-[15px] font-semibold">{item.name}</span>
+                </div>
+                <span className="text-sm text-ink-2">{item.concordia}</span>
+                <span className="text-sm text-ink-2">{CATEGORY_LABEL[item.category]}</span>
+                <div>
+                  {editingId === item.id ? (
+                    <div className="flex items-center gap-2">
+                      <input type="number" inputMode="numeric" min={1} value={tempPrice} onChange={e => setTempPrice(e.target.value)} aria-label={`New price of ${item.name}`} className={`${inputCls} w-24 !h-11`} />
+                      <button type="button" className={`${btnPrimary} !h-11 px-3`} onClick={() => savePrice(item)}>Save</button>
+                      <button type="button" className={`${btnGhost}`} onClick={() => setEditingId(null)}>Cancel</button>
+                    </div>
+                  ) : (
+                    <button type="button" aria-label={`Edit price of ${item.name}`} onClick={() => { setEditingId(item.id); setTempPrice(String(item.price)); }}
+                      className={`inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-[15px] font-bold tabular-nums hover:bg-surface-2 ${focusRing}`}>
+                      {formatRs(item.price)} <Pencil className="size-3.5 text-ink-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-semibold">
+                  <button type="button" role="switch" aria-checked={item.isAvailable}
+                    onClick={async () => { if (await onUpdateMenuItem(item.id, { isAvailable: !item.isAvailable })) toast(item.isAvailable ? `${item.name} marked sold out` : `${item.name} available again`); }}
+                    className={`relative h-7 w-11 shrink-0 rounded-full transition ${focusRing} ${item.isAvailable ? 'bg-ok' : 'bg-ink-3'}`}>
+                    <span className={`absolute top-0.5 size-6 rounded-full bg-white transition-all ${item.isAvailable ? 'left-[18px]' : 'left-0.5'}`} />
+                    <span className="sr-only">{item.name} available</span>
+                  </button>
+                  {item.isAvailable ? 'Available' : 'Sold out'}
+                </label>
+                <button type="button" aria-label={`Delete ${item.name}`} className={`${iconBtn} ml-auto text-bad`} onClick={() => setDeleting(item)}>
+                  <Trash2 className="size-5" aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
-      {/* TAB 2: MENU MANAGEMENT (CRUD) */}
-      {activeTab === 'MENU' && (
-        <div className="space-y-4">
-          
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-slate-900 border border-slate-800">
+      <Confirm
+        open={!!rejecting}
+        title={rejecting ? `Reject order ${rejecting.token}?` : ''}
+        body="The student will see that their payment couldn't be confirmed."
+        confirmLabel="Reject order"
+        onCancel={() => setRejecting(null)}
+        onConfirm={() => { const o = rejecting; setRejecting(null); if (o) advance(o, 'REJECTED_FRAUD'); }}
+      />
+      <Confirm
+        open={!!deleting}
+        title={deleting ? `Delete ${deleting.name}?` : ''}
+        body={deleting ? `It disappears from the ${deleting.concordia} menu for students.` : ''}
+        confirmLabel="Delete"
+        onCancel={() => setDeleting(null)}
+        onConfirm={async () => { const d = deleting; setDeleting(null); if (d && await onDeleteMenuItem(d.id)) toast(`${d.name} deleted`); }}
+      />
+      <Confirm
+        open={restoring}
+        title="Replace the menu with the sample dishes?"
+        body="Your changes to C1, C2 and C3 menus will be overwritten."
+        confirmLabel="Restore"
+        onCancel={() => setRestoring(false)}
+        onConfirm={async () => { setRestoring(false); if (await onSeedDefaultMenu()) toast('Sample menu restored'); }}
+      />
+
+      <Sheet open={addOpen} onClose={() => setAddOpen(false)} title="Add a dish" widthClass="md:max-w-[480px]">
+        <form onSubmit={saveDish} className="space-y-4" noValidate>
+          <div>
+            <label htmlFor="d-name" className={labelCls}>Dish name</label>
+            <input id="d-name" required value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} className={inputCls} />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <h3 className="text-base font-bold text-white">
-                Live Catalog Controls
-              </h3>
-              <p className="text-xs text-slate-400">
-                Instantly toggle In-Stock / Out-of-Stock, adjust prices, or introduce new dishes.
-              </p>
+              <label htmlFor="d-cafe" className={labelCls}>Cafe</label>
+              <select id="d-cafe" value={draft.concordia} onChange={e => setDraft({ ...draft, concordia: e.target.value as ConcordiaId })} className={inputCls}>
+                {CAFES.map(c => <option key={c} value={c}>{CONCORDIA_ACCOUNTS[c].short.replace(/^(C\d) /, '$1 ')}</option>)}
+              </select>
             </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                onClick={onSeedDefaultMenu}
-                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold border border-slate-700 transition"
-                title="Reset or seed initial items for C1, C2, and C3"
-              >
-                Reset Default Menus
-              </button>
-              <button
-                onClick={() => setIsAddModalOpen(true)}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black transition shadow-lg shadow-emerald-600/30 flex items-center gap-1.5"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add Menu Item</span>
-              </button>
+            <div>
+              <label htmlFor="d-price" className={labelCls}>Price (Rs)</label>
+              <input id="d-price" type="number" inputMode="numeric" min={1} required value={draft.priceText} onChange={e => setDraft({ ...draft, priceText: e.target.value })} className={inputCls} />
             </div>
           </div>
-
-          {/* Menu Items Table / Cards */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs text-slate-300">
-                <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
-                  <tr>
-                    <th className="py-3 px-4">Item</th>
-                    <th className="py-3 px-4">Concordia</th>
-                    <th className="py-3 px-4">Category</th>
-                    <th className="py-3 px-4">Price (PKR)</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60 font-medium">
-                  {filteredMenuItems.map(item => (
-                    <tr key={item.id} className="hover:bg-slate-800/40 transition">
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-3">
-                          <img
-                            src={item.imageUrl}
-                            alt={item.name}
-                            className="w-10 h-10 rounded-lg object-cover bg-slate-950 shrink-0"
-                          />
-                          <div>
-                            <span className="font-bold text-white block">{item.name}</span>
-                            <span className="text-[11px] text-slate-400 truncate max-w-xs block">
-                              {item.description}
-                            </span>
-                          </div>
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <span className="px-2 py-0.5 rounded font-black text-[10px] bg-slate-950 border border-slate-800 text-white">
-                          {item.concordia}
-                        </span>
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <span className="px-2 py-0.5 rounded text-[11px] bg-slate-800 text-slate-300">
-                          {item.category}
-                        </span>
-                      </td>
-
-                      <td className="py-3 px-4">
-                        {editingPriceId === item.id ? (
-                          <div className="flex items-center gap-1">
-                            <input
-                              type="number"
-                              value={tempPrice}
-                              onChange={(e) => setTempPrice(Number(e.target.value))}
-                              className="w-16 px-1.5 py-1 bg-slate-950 border border-emerald-500 rounded text-xs text-white"
-                            />
-                            <button
-                              onClick={async () => {
-                                await onUpdateMenuItem(item.id, { price: tempPrice });
-                                setEditingPriceId(null);
-                              }}
-                              className="p-1 rounded bg-emerald-600 text-white"
-                            >
-                              <Check className="w-3 h-3" />
-                            </button>
-                            <button
-                              onClick={() => setEditingPriceId(null)}
-                              className="p-1 rounded bg-slate-800 text-slate-400"
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-emerald-400">Rs. {item.price}</span>
-                            <button
-                              onClick={() => {
-                                setEditingPriceId(item.id);
-                                setTempPrice(item.price);
-                              }}
-                              className="text-slate-500 hover:text-slate-300"
-                              title="Edit price"
-                            >
-                              <Edit3 className="w-3 h-3" />
-                            </button>
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <button
-                          onClick={() => onUpdateMenuItem(item.id, { isAvailable: !item.isAvailable })}
-                          className={`px-2.5 py-1 rounded-full text-[10px] font-black transition ${
-                            item.isAvailable
-                              ? 'bg-emerald-950 text-emerald-400 border border-emerald-800/80 hover:bg-emerald-900'
-                              : 'bg-rose-950 text-rose-400 border border-rose-800/80 hover:bg-rose-900'
-                          }`}
-                        >
-                          {item.isAvailable ? 'IN STOCK' : 'OUT OF STOCK'}
-                        </button>
-                      </td>
-
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          onClick={() => onDeleteMenuItem(item.id)}
-                          className="p-2 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-950/40 transition"
-                          title="Delete Item"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          <div>
+            <label htmlFor="d-cat" className={labelCls}>Category</label>
+            <select id="d-cat" value={draft.category} onChange={e => setDraft({ ...draft, category: e.target.value as Dish['category'] })} className={inputCls}>
+              {MENU_CATS.map(c => <option key={c} value={c}>{CATEGORY_LABEL[c]}</option>)}
+            </select>
           </div>
+          <div>
+            <label htmlFor="d-desc" className={labelCls}>Description (optional)</label>
+            <textarea id="d-desc" rows={2} value={draft.description} onChange={e => setDraft({ ...draft, description: e.target.value })} className={`${inputCls} h-auto py-3`} />
+          </div>
+          <div>
+            <label htmlFor="d-img" className={labelCls}>Photo link (optional)</label>
+            <input id="d-img" type="url" value={draft.imageUrl} onChange={e => setDraft({ ...draft, imageUrl: e.target.value })} className={inputCls} />
+            <FoodImage key={draft.imageUrl} src={draft.imageUrl || ph} alt="Photo preview" w={400} h={300} className="mt-2 aspect-[4/3] w-full max-w-60 rounded-xl" />
+          </div>
+          {demo && <p className="flex items-center gap-2 text-sm text-warn"><AlertCircle className="size-4" aria-hidden="true" /> Demo: nothing is saved.</p>}
+          <button type="submit" className={`${btnPrimary} h-13 w-full`}>Add to menu</button>
+        </form>
+      </Sheet>
 
-        </div>
+      {!demo && (
+        <p className="text-center text-sm text-ink-3">
+          Signed in as {currentUser?.name}. <button type="button" onClick={onSignOut} className="font-semibold underline">Sign out</button>
+        </p>
       )}
-
-      {/* Add Menu Item Modal */}
-      {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
-          <div className="relative w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl overflow-hidden">
-            <div className="p-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between">
-              <h3 className="font-bold text-white text-sm">Add New Concordia Menu Item</h3>
-              <button
-                onClick={() => setIsAddModalOpen(false)}
-                className="p-1 rounded text-slate-400 hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveNewItem} className="p-5 space-y-3.5">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Item Name</label>
-                <input
-                  type="text"
-                  required
-                  value={newItemName}
-                  onChange={(e) => setNewItemName(e.target.value)}
-                  placeholder="e.g. Crispy Broast Quarter"
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Concordia</label>
-                  <select
-                    value={newItemConcordia}
-                    onChange={(e) => setNewItemConcordia(e.target.value as ConcordiaId)}
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs"
-                  >
-                    <option value="C1">Concordia 1 (C1)</option>
-                    <option value="C2">Concordia 2 (C2)</option>
-                    <option value="C3">Concordia 3 (C3)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Price (PKR)</label>
-                  <input
-                    type="number"
-                    required
-                    value={newItemPrice}
-                    onChange={(e) => setNewItemPrice(Number(e.target.value))}
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Category</label>
-                <select
-                  value={newItemCategory}
-                  onChange={(e) => setNewItemCategory(e.target.value as any)}
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs"
-                >
-                  <option value="Fast Food">Fast Food</option>
-                  <option value="Desi Meals">Desi Meals</option>
-                  <option value="Beverages">Beverages</option>
-                  <option value="Snacks">Snacks</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Description</label>
-                <textarea
-                  rows={2}
-                  value={newItemDesc}
-                  onChange={(e) => setNewItemDesc(e.target.value)}
-                  placeholder="Ingredients, sides, or preparation details"
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Image URL</label>
-                <input
-                  type="url"
-                  value={newItemImage}
-                  onChange={(e) => setNewItemImage(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs"
-                />
-              </div>
-
-              <button
-                type="submit"
-                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg transition"
-              >
-                Publish Item to Selected Concordia
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
-
     </div>
   );
 };

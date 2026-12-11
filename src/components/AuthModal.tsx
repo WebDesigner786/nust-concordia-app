@@ -1,556 +1,266 @@
 import React, { useState } from 'react';
-import { 
-  X, 
-  Mail, 
-  Lock, 
-  User, 
-  Building2, 
-  Hash, 
-  ShieldAlert, 
-  CheckCircle2, 
-  ShieldCheck, 
-  ArrowRight,
-  Info
-} from 'lucide-react';
-import { 
-  auth, 
-  db, 
-  createUserWithEmailAndPassword, 
-  signInWithEmailAndPassword, 
-  sendEmailVerification, 
-  doc, 
-  setDoc, 
-  getDoc 
+import { CheckCircle2, Eye, EyeOff, AlertCircle } from 'lucide-react';
+import {
+  auth, db, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendEmailVerification, signOut, doc, setDoc, getDoc,
 } from '../firebase';
 import { UserProfile } from '../types';
+import { Sheet } from './ui/Sheet';
+import { btnGhost, btnPrimary, btnSecondary, focusRing, inputCls, labelCls } from './ui/styles';
 
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialMode: 'login' | 'signup' | 'admin';
   onLoginSuccess: (user: UserProfile) => void;
+  onPreviewStaff: () => void;
 }
 
-const DEPARTMENTS = [
-  'SEECS (Electrical Eng & Computer Science)',
-  'NBS (NUST Business School)',
-  'SINES (Interdisciplinary Eng & Sciences)',
-  'SCME (Chemical & Materials Eng)',
-  'SMME (Mechanical & Manufacturing Eng)',
-  'ASAB (Applied Biosciences)',
-  'S3H (Social Sciences & Humanities)',
-  'SNS (Natural Sciences)',
-  'NICE (Civil & Environmental Eng)',
-  'RCMS (Computational Sciences)',
-  'USPCASE (Energy Systems)'
+const SCHOOLS = [
+  ['SEECS', 'Electrical Eng & Computer Science'],
+  ['NBS', 'NUST Business School'],
+  ['SINES', 'Interdisciplinary Eng & Sciences'],
+  ['SCME', 'Chemical & Materials Eng'],
+  ['SMME', 'Mechanical & Manufacturing Eng'],
+  ['ASAB', 'Applied Biosciences'],
+  ['S3H', 'Social Sciences & Humanities'],
+  ['SNS', 'Natural Sciences'],
+  ['NICE', 'Civil & Environmental Eng'],
+  ['RCMS', 'Computational Sciences'],
+  ['USPCASE', 'Energy Systems'],
 ];
 
-export const AuthModal: React.FC<AuthModalProps> = ({
-  isOpen,
-  onClose,
-  initialMode,
-  onLoginSuccess
-}) => {
+const GENERIC_ERR = 'Something went wrong. Check your internet and try again.';
+const EMAIL_ERR = 'Please use your NUST student email (ending in @student.nust.edu.pk).';
+
+export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialMode, onLoginSuccess, onPreviewStaff }) => {
   const [mode, setMode] = useState<'login' | 'signup' | 'admin'>(initialMode);
   const [fullName, setFullName] = useState('');
-  const [department, setDepartment] = useState(DEPARTMENTS[0].split(' ')[0]);
+  const [school, setSchool] = useState(SCHOOLS[0][0]);
   const [regId, setRegId] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [fieldErr, setFieldErr] = useState<{ field: string; msg: string } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [successNotice, setSuccessNotice] = useState<string | null>(null);
+  const [emailTaken, setEmailTaken] = useState(false);
+  const [success, setSuccess] = useState<string | null>(null);
 
-  if (!isOpen) return null;
-
-  const resetForm = () => {
-    setErrorMessage(null);
-    setSuccessNotice(null);
+  const reset = () => { setErrorMessage(null); setFieldErr(null); setEmailTaken(false); setSuccess(null); };
+  const switchMode = (m: 'login' | 'signup' | 'admin') => { setMode(m); reset(); };
+  const fail = (field: string | null, msg: string) => {
+    setErrorMessage(msg);
+    setFieldErr(field ? { field, msg } : null);
   };
 
-  const handleStudentSignup = async (e: React.FormEvent) => {
+  const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
-    resetForm();
-
+    reset();
     const cleanEmail = email.trim().toLowerCase();
-
-    // STRICT NUST EMAIL VALIDATION
-    if (!cleanEmail.endsWith('@student.nust.edu.pk')) {
-      setErrorMessage("Access Restricted: You must register using your official @student.nust.edu.pk address.");
-      return;
-    }
-
-    if (!regId.trim()) {
-      setErrorMessage("Please enter your NUST Registration / CMS ID.");
-      return;
-    }
-
-    if (password.length < 6) {
-      setErrorMessage("Password must be at least 6 characters.");
-      return;
-    }
+    if (!fullName.trim()) return fail('name', 'Please enter your full name.');
+    if (!regId.trim()) return fail('regid', 'Please enter your CMS ID.');
+    if (!cleanEmail.endsWith('@student.nust.edu.pk')) return fail('email', EMAIL_ERR);
+    if (password.length < 6) return fail('password', 'Password must be at least 6 characters.');
 
     setLoading(true);
     try {
-      // 1. Create user in Firebase Auth
-      const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-      const user = userCredential.user;
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+      const user = cred.user;
+      try { await sendEmailVerification(user); } catch (err) { console.warn('sendEmailVerification warning:', err); }
 
-      // 2. Trigger email verification
-      try {
-        await sendEmailVerification(user);
-      } catch (err: any) {
-        console.warn("sendEmailVerification warning:", err);
-      }
-
-      // 3. Save profile in /users/{uid}
-      const deptShort = department.split(' ')[0];
-      const newProfile: UserProfile = {
+      // Students always get the student role. Staff roles are set by the owner in the console.
+      const profile: UserProfile = {
         uid: user.uid,
-        name: fullName.trim() || 'NUSTian',
-        dept: deptShort,
+        name: fullName.trim(),
+        dept: school,
         regId: regId.trim(),
         email: cleanEmail,
         role: 'student',
-        emailVerified: user.emailVerified
+        emailVerified: user.emailVerified,
       };
-
       try {
-        await setDoc(doc(db, "users", user.uid), newProfile);
-      } catch (err: any) {
-        console.warn("Could not save to firestore doc, fallback locally:", err);
+        await setDoc(doc(db, 'users', user.uid), profile);
+      } catch (err) {
+        console.warn('Could not save profile:', err);
       }
-
-      setSuccessNotice("Registration successful! Verification email dispatched to your NUST address. Please verify to enable checkout.");
-      onLoginSuccess(newProfile);
-      setTimeout(() => {
-        onClose();
-      }, 1500);
-
+      setSuccess("Account created. We've sent a link to your NUST email. Open it to start ordering.");
+      onLoginSuccess(profile);
+      window.setTimeout(onClose, 2500);
     } catch (err: any) {
-      console.error("Signup error:", err);
-      if (err.code === 'auth/email-already-in-use') {
-        setErrorMessage("An account with this NUST student email already exists. Please sign in instead.");
-      } else {
-        setErrorMessage(err.message || "Failed to create account. Please check your network.");
-      }
+      if (err?.code === 'auth/email-already-in-use') { setEmailTaken(true); fail('email', 'You already have an account with this email.'); }
+      else fail(null, GENERIC_ERR);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleStudentLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    resetForm();
-
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail.endsWith('@student.nust.edu.pk')) {
-      setErrorMessage("Access Restricted: You must log in using your official @student.nust.edu.pk address.");
-      return;
+  const loadProfile = async (user: { uid: string; emailVerified: boolean }, cleanEmail: string): Promise<UserProfile> => {
+    try {
+      const snap = await getDoc(doc(db, 'users', user.uid));
+      if (snap.exists()) {
+        const d = snap.data() as UserProfile;
+        return { ...d, uid: user.uid, role: d.role === 'admin' ? 'admin' : 'student', emailVerified: user.emailVerified };
+      }
+    } catch (err) {
+      console.warn('Could not get profile:', err);
     }
+    return { uid: user.uid, name: cleanEmail.split('@')[0], dept: '', regId: '', email: cleanEmail, role: 'student', emailVerified: user.emailVerified };
+  };
 
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    reset();
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail.endsWith('@student.nust.edu.pk')) return fail('email', EMAIL_ERR);
     setLoading(true);
     try {
-      const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, password);
-      const user = userCredential.user;
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      onLoginSuccess(await loadProfile(cred.user, cleanEmail));
+      onClose();
+    } catch (err: any) {
+      if (['auth/user-not-found', 'auth/wrong-password', 'auth/invalid-credential'].includes(err?.code)) fail(null, "That email and password don't match. Try again.");
+      else fail(null, GENERIC_ERR);
+    } finally {
+      setLoading(false);
+    }
+  };
 
-      // Fetch user profile from /users/{uid}
-      let profile: UserProfile | null = null;
-      try {
-        const docSnap = await getDoc(doc(db, "users", user.uid));
-        if (docSnap.exists()) {
-          profile = docSnap.data() as UserProfile;
-        }
-      } catch (err) {
-        console.warn("Could not get profile from db:", err);
+  // Staff sign-in only signs in. The staff role must already exist on the user's profile (set by the owner).
+  const handleStaffLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    reset();
+    const cleanEmail = email.trim().toLowerCase();
+    setLoading(true);
+    try {
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      const profile = await loadProfile(cred.user, cleanEmail);
+      if (profile.role !== 'admin') {
+        await signOut(auth);
+        fail(null, "Couldn't sign you in. Check your staff email and password.");
+        return;
       }
-
-      if (!profile) {
-        profile = {
-          uid: user.uid,
-          name: cleanEmail.split('@')[0],
-          dept: 'SEECS',
-          regId: 'CMS-' + user.uid.substring(0, 6).toUpperCase(),
-          email: cleanEmail,
-          role: 'student',
-          emailVerified: user.emailVerified
-        };
-      } else {
-        profile.emailVerified = user.emailVerified;
-      }
-
       onLoginSuccess(profile);
       onClose();
-    } catch (err: any) {
-      console.error("Login error:", err);
-      if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
-        setErrorMessage("Invalid NUST student email or password.");
-      } else {
-        setErrorMessage(err.message || "Login failed.");
-      }
+    } catch {
+      fail(null, "Couldn't sign you in. Check your staff email and password.");
     } finally {
       setLoading(false);
     }
   };
 
-  const handleAdminLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    resetForm();
+  const err = (f: string) => (fieldErr?.field === f ? fieldErr.msg : null);
+  const describe = (f: string, help?: string) => [err(f) ? `${f}-err` : '', help ?? ''].filter(Boolean).join(' ') || undefined;
+  const FieldError = ({ f }: { f: string }) => err(f) ? <p id={`${f}-err`} className="mt-1 text-[13px] font-semibold text-bad">{err(f)}</p> : null;
 
-    const cleanEmail = email.trim().toLowerCase();
+  const title = mode === 'signup' ? 'Create your account' : mode === 'admin' ? 'Cafe staff sign-in' : 'Welcome back';
+  const staff = mode === 'admin';
 
-    setLoading(true);
-    try {
-      // First try regular signIn
-      let user;
-      try {
-        const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, password);
-        user = userCredential.user;
-      } catch (signInErr: any) {
-        // If user doesn't exist yet and it's the requested admin credentials, create it
-        if (cleanEmail === 'admin@nust.edu.pk' || cleanEmail.startsWith('admin')) {
-          try {
-            const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-            user = userCredential.user;
-          } catch (createErr) {
-            throw signInErr;
-          }
-        } else {
-          throw signInErr;
-        }
-      }
-
-      const adminProfile: UserProfile = {
-        uid: user.uid,
-        name: 'Concordia Central Manager',
-        dept: 'NUST Directorate of Services',
-        regId: 'NUST-ADM-01',
-        email: cleanEmail,
-        role: 'admin',
-        emailVerified: true
-      };
-
-      try {
-        await setDoc(doc(db, "users", user.uid), adminProfile);
-      } catch (err) {
-        console.warn("Could not save admin profile to db:", err);
-      }
-
-      onLoginSuccess(adminProfile);
-      onClose();
-    } catch (err: any) {
-      console.error("Admin login error:", err);
-      setErrorMessage("Admin verification failed. Use dedicated credentials (e.g. admin@nust.edu.pk).");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const passwordField = (autoComplete: string, help?: string) => (
+    <div>
+      <label htmlFor="pw" className={labelCls}>Password</label>
+      <div className="relative">
+        <input
+          id="pw" type={showPw ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)}
+          autoComplete={autoComplete} required aria-invalid={!!err('password')} aria-describedby={describe('password', help ? 'pw-help' : undefined)}
+          className={`${inputCls} pr-12`}
+        />
+        <button type="button" onClick={() => setShowPw(s => !s)} aria-label={showPw ? 'Hide password' : 'Show password'} className={`absolute right-0.5 top-0.5 grid size-11 place-items-center rounded-xl text-ink-2 ${focusRing}`}>
+          {showPw ? <EyeOff className="size-5" aria-hidden="true" /> : <Eye className="size-5" aria-hidden="true" />}
+        </button>
+      </div>
+      {help && <p id="pw-help" className="mt-1 text-[13px] text-ink-2">{help}</p>}
+      <FieldError f="password" />
+    </div>
+  );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
-      <div className="relative w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden">
-        
-        {/* Header Tabs */}
-        <div className="flex border-b border-slate-800 bg-slate-950/50">
-          <button
-            onClick={() => { setMode('login'); resetForm(); }}
-            className={`flex-1 py-3 text-xs font-bold transition-colors ${
-              mode === 'login'
-                ? 'text-emerald-400 border-b-2 border-emerald-500 bg-slate-900/80'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Student Login
-          </button>
-          <button
-            onClick={() => { setMode('signup'); resetForm(); }}
-            className={`flex-1 py-3 text-xs font-bold transition-colors ${
-              mode === 'signup'
-                ? 'text-emerald-400 border-b-2 border-emerald-500 bg-slate-900/80'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Register Student
-          </button>
-          <button
-            onClick={() => { setMode('admin'); resetForm(); }}
-            className={`flex-1 py-3 text-xs font-bold transition-colors ${
-              mode === 'admin'
-                ? 'text-amber-400 border-b-2 border-amber-500 bg-slate-900/80'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Admin KDS
-          </button>
-
-          <button
-            onClick={onClose}
-            className="px-4 text-slate-500 hover:text-white transition"
-          >
-            <X className="w-5 h-5" />
-          </button>
+    <Sheet open={isOpen} onClose={onClose} title={title} widthClass="md:max-w-[440px]">
+      {!staff && (
+        <div role="group" aria-label="Sign in or create account" className="mb-4 grid grid-cols-2 gap-1 rounded-xl bg-surface-2 p-1">
+          {(['login', 'signup'] as const).map(m => (
+            <button
+              key={m} type="button" aria-pressed={mode === m} onClick={() => switchMode(m)}
+              className={`h-11 rounded-lg text-[15px] font-semibold ${focusRing} ${mode === m ? 'bg-surface text-ink shadow-card' : 'text-ink-2'}`}
+            >
+              {m === 'login' ? 'Sign in' : 'Create account'}
+            </button>
+          ))}
         </div>
+      )}
+      <p className="mb-4 text-sm text-ink-2">
+        {staff ? 'For Concordia staff only. Students, use the normal sign-in.' : 'Use your NUST student email.'}
+      </p>
+      {staff && (
+        <button type="button" onClick={() => switchMode('login')} className={`${btnGhost} -ml-3 mb-2`}>← Student sign-in</button>
+      )}
 
-        {/* Form Body */}
-        <div className="p-6">
-          {errorMessage && (
-            <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-2.5 text-rose-300 text-xs">
-              <ShieldAlert className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
-              <div>{errorMessage}</div>
-            </div>
-          )}
-
-          {successNotice && (
-            <div className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-start gap-2.5 text-emerald-300 text-xs">
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" />
-              <div>{successNotice}</div>
-            </div>
-          )}
-
-          {mode === 'signup' && (
-            <form onSubmit={handleStudentSignup} className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Full Name
-                </label>
-                <div className="relative">
-                  <User className="absolute left-3 top-3 w-4 h-4 text-slate-500" />
-                  <input
-                    type="text"
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g. Hamza Ali"
-                    className="w-full pl-9 pr-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 transition"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Department
-                  </label>
-                  <div className="relative">
-                    <select
-                      value={department}
-                      onChange={(e) => setDepartment(e.target.value)}
-                      className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 transition"
-                    >
-                      {DEPARTMENTS.map((dept) => {
-                        const code = dept.split(' ')[0];
-                        return <option key={code} value={code}>{code}</option>;
-                      })}
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Registration / CMS ID
-                  </label>
-                  <div className="relative">
-                    <Hash className="absolute left-2.5 top-3 w-3.5 h-3.5 text-slate-500" />
-                    <input
-                      type="text"
-                      required
-                      value={regId}
-                      onChange={(e) => setRegId(e.target.value)}
-                      placeholder="e.g. 358941"
-                      className="w-full pl-7 pr-2 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 transition"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs font-medium text-slate-300">
-                    NUST Student Email
-                  </label>
-                  <span className="text-[10px] text-emerald-400 font-mono">
-                    *@student.nust.edu.pk
-                  </span>
-                </div>
-                <div className="relative">
-                  <Mail className="absolute left-3 top-3 w-4 h-4 text-slate-500" />
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="e.g. hzafar.bese21seecs@student.nust.edu.pk"
-                    className="w-full pl-9 pr-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 transition"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Create Password
-                </label>
-                <div className="relative">
-                  <Lock className="absolute left-3 top-3 w-4 h-4 text-slate-500" />
-                  <input
-                    type="password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
-                    className="w-full pl-9 pr-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 transition"
-                  />
-                </div>
-              </div>
-
-              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-400 flex items-center gap-2">
-                <Info className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span>Verification link will be emailed to your NUST inbox immediately.</span>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/30 transition disabled:opacity-50 flex items-center justify-center gap-2"
-              >
-                {loading ? "Registering & Sending Verification..." : "Create Student Account"}
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </form>
-          )}
-
-          {mode === 'login' && (
-            <form onSubmit={handleStudentLogin} className="space-y-4">
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs font-medium text-slate-300">
-                    NUST Student Email
-                  </label>
-                  <span className="text-[10px] text-slate-400">@student.nust.edu.pk</span>
-                </div>
-                <div className="relative">
-                  <Mail className="absolute left-3 top-3 w-4 h-4 text-slate-500" />
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="your.id@student.nust.edu.pk"
-                    className="w-full pl-9 pr-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 transition"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Password
-                </label>
-                <div className="relative">
-                  <Lock className="absolute left-3 top-3 w-4 h-4 text-slate-500" />
-                  <input
-                    type="password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter your password"
-                    className="w-full pl-9 pr-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 transition"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/30 transition disabled:opacity-50 flex items-center justify-center gap-2"
-              >
-                {loading ? "Authenticating..." : "Sign In to Concordia Portal"}
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-
-              <div className="pt-2 text-center">
-                <span className="text-xs text-slate-400">New student? </span>
-                <button
-                  type="button"
-                  onClick={() => { setMode('signup'); resetForm(); }}
-                  className="text-xs font-bold text-emerald-400 hover:underline"
-                >
-                  Register here
-                </button>
-              </div>
-            </form>
-          )}
-
-          {mode === 'admin' && (
-            <form onSubmit={handleAdminLogin} className="space-y-4">
-              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2">
-                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-                <div>
-                  <p className="font-bold">Secured Admin Access</p>
-                  <p className="text-[11px] text-amber-300/80">
-                    Restricted to cafeteria managers for Concordia 1, 2, and 3. Default demo admin: <code className="bg-amber-950/60 px-1 py-0.5 rounded text-amber-200">admin@nust.edu.pk</code>
-                  </p>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Admin Email
-                </label>
-                <div className="relative">
-                  <Mail className="absolute left-3 top-3 w-4 h-4 text-slate-500" />
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="admin@nust.edu.pk"
-                    className="w-full pl-9 pr-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-amber-500 transition"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Admin Password
-                </label>
-                <div className="relative">
-                  <Lock className="absolute left-3 top-3 w-4 h-4 text-slate-500" />
-                  <input
-                    type="password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter admin password"
-                    className="w-full pl-9 pr-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-amber-500 transition"
-                  />
-                </div>
-              </div>
-
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEmail('admin@nust.edu.pk');
-                    setPassword('nustadmin123');
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 text-[11px] font-medium transition"
-                >
-                  Fill Default Credentials
-                </button>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shadow-lg shadow-amber-500/30 transition disabled:opacity-50 flex items-center justify-center gap-2"
-              >
-                {loading ? "Verifying..." : "Authorize Admin KDS Access"}
-                <ShieldCheck className="w-3.5 h-3.5" />
-              </button>
-            </form>
-          )}
-
+      {errorMessage && (
+        <div role="alert" className="mb-4 flex items-start gap-2 rounded-xl bg-bad-soft p-3 text-sm font-semibold text-bad">
+          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>
+            {errorMessage}
+            {emailTaken && <> <button type="button" className="underline" onClick={() => switchMode('login')}>Sign in instead</button></>}
+          </span>
         </div>
-      </div>
-    </div>
+      )}
+      {success && (
+        <div role="status" className="mb-4 flex items-start gap-2 rounded-xl bg-ok-soft p-3 text-sm font-semibold text-ok">
+          <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" /> {success}
+        </div>
+      )}
+
+      <form onSubmit={staff ? handleStaffLogin : mode === 'signup' ? handleSignup : handleLogin} className="space-y-4" noValidate>
+        {mode === 'signup' && (
+          <>
+            <div>
+              <label htmlFor="name" className={labelCls}>Full name</label>
+              <input id="name" value={fullName} onChange={e => setFullName(e.target.value)} autoComplete="name" required aria-invalid={!!err('name')} aria-describedby={describe('name')} className={inputCls} />
+              <FieldError f="name" />
+            </div>
+            <div className="grid gap-4 min-[400px]:grid-cols-2">
+              <div>
+                <label htmlFor="school" className={labelCls}>School</label>
+                <select id="school" value={school} onChange={e => setSchool(e.target.value)} className={inputCls}>
+                  {SCHOOLS.map(([code, full]) => <option key={code} value={code}>{code} · {full}</option>)}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="regid" className={labelCls}>CMS ID</label>
+                <input id="regid" value={regId} onChange={e => setRegId(e.target.value)} inputMode="numeric" placeholder="e.g. 358941" required aria-invalid={!!err('regid')} aria-describedby={describe('regid')} className={inputCls} />
+                <FieldError f="regid" />
+              </div>
+            </div>
+          </>
+        )}
+        <div>
+          <label htmlFor="email" className={labelCls}>{staff ? 'Staff email' : 'NUST email'}</label>
+          <input
+            id="email" type="email" value={email} onChange={e => setEmail(e.target.value)} autoComplete="email" required
+            placeholder={mode === 'signup' ? 'name.bese24seecs@student.nust.edu.pk' : undefined}
+            aria-invalid={!!err('email')} aria-describedby={describe('email', staff ? undefined : 'email-help')} className={inputCls}
+          />
+          {!staff && <p id="email-help" className="mt-1 text-[13px] text-ink-2">Ends in @student.nust.edu.pk</p>}
+          <FieldError f="email" />
+        </div>
+        {passwordField(mode === 'signup' ? 'new-password' : 'current-password', mode === 'signup' ? 'At least 6 characters' : undefined)}
+
+        <button type="submit" disabled={loading} className={`${btnPrimary} h-13 w-full`}>
+          {loading ? (mode === 'signup' ? 'Creating your account…' : 'Signing in…') : mode === 'signup' ? 'Create account' : 'Sign in'}
+        </button>
+        {mode === 'signup' && <p className="text-center text-[13px] text-ink-2">We'll email you a link to confirm it's you.</p>}
+      </form>
+
+      {!staff && (
+        <p className="mt-4 text-center text-sm text-ink-2">
+          {mode === 'login' ? 'New here? ' : 'Already have an account? '}
+          <button type="button" className={`font-semibold text-ink underline ${focusRing} rounded-sm`} onClick={() => switchMode(mode === 'login' ? 'signup' : 'login')}>
+            {mode === 'login' ? 'Create an account' : 'Sign in'}
+          </button>
+        </p>
+      )}
+      {staff && (
+        <button type="button" onClick={onPreviewStaff} className={`${btnSecondary} mt-4 w-full`}>Preview the staff screen (demo)</button>
+      )}
+    </Sheet>
   );
 };
