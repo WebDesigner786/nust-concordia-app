@@ -55,7 +55,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <UtensilsCrossed className="size-5" aria-hidden="true" />
           </span>
           <span>
-            <span className="block text-[17px] font-bold leading-5">NUST Concordia</span>
+            <span className="block whitespace-nowrap text-[17px] font-bold leading-5">NUST Concordia</span>
             <span className="hidden md:block text-[13px] leading-4 text-ink-2">Order ahead at C1, C2 &amp; C3</span>
           </span>
         </button>
@@ -99,7 +99,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           )}
 
           {!currentUser && authReady && (
-            <button type="button" onClick={() => onOpenAuth('login')} className={`${btnGhost} font-semibold text-ink`}>Sign in</button>
+            <button type="button" onClick={() => onOpenAuth('login')} className={`${btnGhost} whitespace-nowrap font-semibold text-ink`}>Sign in</button>
           )}
           {currentUser && (
             <div className="relative" ref={wrapRef}>
